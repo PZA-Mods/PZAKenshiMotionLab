@@ -675,11 +675,14 @@ def refine_clip_airborne(clip, sk, air_start_s, air_end_s, gravity=(0.0, -9.81, 
     return report
 
 
-def smooth_clip_limbs(clip, sk, passes=2, sigma=1.15):
+def smooth_clip_limbs(clip, sk, passes=2, sigma=1.15, impact_guard_deg=10.0):
     """Apply multi-pass Gaussian log-space quaternion smoothing to non-root bone rotations.
 
     Pins the first and last frames so idle/gait boundaries stay exact, and leaves root
     translation/rotation untouched (preserving AMOR ballistic trajectory).
+    When `impact_guard_deg > 0`, applies velocity-gated (bilateral) attenuation so fast
+    kinetic slash/kick impacts keep their full whip while slow wind-up/recovery jitter is
+    smoothed cleanly.
     """
     from . import reference
 
@@ -699,12 +702,17 @@ def smooth_clip_limbs(clip, sk, passes=2, sigma=1.15):
     offsets = np.arange(-rad, rad + 1, dtype=np.int64)
     w = np.exp(-0.5 * (offsets / float(sigma)) ** 2)
     w /= np.sum(w)
+    guard = float(impact_guard_deg) if impact_guard_deg else 0.0
 
     for bi, tr in clip.tracks.items():
         if bi in skip or 'r' not in tr:
             continue
         qs = unroll_quaternions(np.asarray(tr['r'], dtype=np.float64))
         for _ in range(int(passes)):
+            # Compute per-frame angular step (deg) for impact-preserving velocity gate
+            if guard > 0.0:
+                dots = np.clip(np.abs(np.sum(qs[:-1] * qs[1:], axis=1)), 0.0, 1.0)
+                step_deg = np.degrees(2.0 * np.arccos(dots))
             out = qs.copy()
             for t in range(1, T - 1):
                 q0 = qs[t]
@@ -716,6 +724,10 @@ def smooth_clip_limbs(clip, sk, passes=2, sigma=1.15):
                     if dq[3] < 0.0:
                         dq = -dq
                     acc += wi * mx.q_log(dq)
+                if guard > 0.0:
+                    spd = max(float(step_deg[t - 1]), float(step_deg[t]))
+                    gate = float(np.exp(-((spd / guard) ** 2)))
+                    acc *= gate
                 out[t] = mx.norm(mx.q_mul(q0, mx.q_exp(acc)))
             qs = unroll_quaternions(out)
         tr['r'] = qs
