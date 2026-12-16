@@ -76,14 +76,25 @@ def _solve_2bone_leg_ik_world(p_hip, p_knee, p_foot, target_foot, fwd_hint):
     d_clamped = float(np.clip(d, abs(lu - lv) + 1e-4, (lu + lv) * 0.996))
     d_dir = d_vec / max(d, 1e-9)
 
-    # Knee bend direction: project forward hint perpendicular to hip->foot axis
+    # Knee bend direction: preserve the leg's actual current bend plane (prevents 1-frame knee
+    # snaps at plant boundaries on wide crouches/stances). Only fall back to fwd_hint when the
+    # leg is nearly straight or bent strictly backward.
     hint = np.asarray(fwd_hint, dtype=np.float64)
-    bend_dir = hint - d_dir * float(np.dot(hint, d_dir))
-    if float(np.linalg.norm(bend_dir)) < 1e-4:
-        # Fallback to current knee offset
-        cur_off = (p_knee - p_hip) - d_dir * float(np.dot(p_knee - p_hip, d_dir))
-        bend_dir = cur_off if float(np.linalg.norm(cur_off)) > 1e-4 else np.array([0.0, 0.0, 1.0])
-    bend_dir = mx.norm(bend_dir)
+    hint_perp = hint - d_dir * float(np.dot(hint, d_dir))
+    hint_ok = float(np.linalg.norm(hint_perp)) > 1e-4
+    hint_dir = mx.norm(hint_perp) if hint_ok else np.array([0.0, 0.0, 1.0])
+
+    cur_off = (p_knee - p_hip) - d_dir * float(np.dot(p_knee - p_hip, d_dir))
+    cur_norm = float(np.linalg.norm(cur_off))
+    if cur_norm > 0.03 * lu:
+        cur_dir = cur_off / cur_norm
+        # Keep the real knee plane unless it's severely inverted against body forward
+        if hint_ok and float(np.dot(cur_dir, hint_dir)) < -0.35:
+            bend_dir = hint_dir
+        else:
+            bend_dir = cur_dir
+    else:
+        bend_dir = hint_dir
 
     cos_a = float(np.clip((lu * lu + d_clamped * d_clamped - lv * lv) / (2.0 * lu * d_clamped), -1.0, 1.0))
     sin_a = float(np.sqrt(max(0.0, 1.0 - cos_a * cos_a)))
@@ -257,7 +268,7 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
             p_th_par = sk.parents[th]
             R_par_th = np.eye(3) if p_th_par < 0 else W[p_th_par][:3, :3]
             R_th_new_w = R_th_d @ W[th][:3, :3]
-            clip.tracks[th]['r'][fi] = mx.m3_to_q(R_par_th.T @ R_th_new_w)
+            q_th_new = mx.m3_to_q(R_par_th.T @ R_th_new_w)
 
             R_kn_new_w = R_kn_d @ (R_th_d @ W[kn][:3, :3])
             q_kn_loc = mx.m3_to_q(R_th_new_w.T @ R_kn_new_w)
@@ -265,7 +276,28 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
             shin_ax = mx.norm(sk.rest_t[ft]) if np.linalg.norm(sk.rest_t[ft]) > 1e-4 else np.array([1.0, 0.0, 0.0])
             dq_kn = mx.q_mul(mx.q_conj(sk.rest_q[kn]), q_kn_loc)
             qs_kn, _, _, _ = ac.swing_twist_decompose(dq_kn, shin_ax)
-            clip.tracks[kn]['r'][fi] = mx.q_mul(sk.rest_q[kn], qs_kn)
+            q_kn_new = mx.q_mul(sk.rest_q[kn], qs_kn)
+
+            # Jump guard: reject degenerate IK flips (> 40 deg delta from pre-IK pose)
+            q_th_old = clip.tracks[th]['r'][fi]
+            q_kn_old = clip.tracks[kn]['r'][fi]
+            th_jump = float(np.degrees(2.0 * np.arccos(np.clip(abs(np.dot(q_th_old, q_th_new)), 0.0, 1.0))))
+            kn_jump = float(np.degrees(2.0 * np.arccos(np.clip(abs(np.dot(q_kn_old, q_kn_new)), 0.0, 1.0))))
+            if th_jump <= 40.0 and kn_jump <= 40.0:
+                if np.dot(q_th_new, q_th_old) < 0.0:
+                    q_th_new = -q_th_new
+                if np.dot(q_kn_new, q_kn_old) < 0.0:
+                    q_kn_new = -q_kn_new
+                clip.tracks[th]['r'][fi] = q_th_new
+                clip.tracks[kn]['r'][fi] = q_kn_new
+
+    # Enforce quaternion sign continuity on modified leg tracks
+    for sd, th, kn, ft in leg_chains:
+        for bi in (th, kn):
+            qs = clip.tracks[bi]['r']
+            for i in range(1, len(qs)):
+                if float(np.dot(qs[i], qs[i - 1])) < 0.0:
+                    qs[i] = -qs[i]
 
     # Phase 5: measure residual slide after cleanup
     W_after = [_fk_all(clip, sk, fi) for fi in range(T)]

@@ -440,9 +440,10 @@ def frame_quality_indicator(clip, sk, impact_frames=None, pop_rad=0.35,
     }
 
 
-def repair_masked_spans(clip, sk, impact_frames=None, max_span_frames=3):
+def repair_masked_spans(clip, sk, impact_frames=None, max_span_frames=4, limb_snap_deg=55.0):
     """StableMotion-inspired localized span repair: ONLY inpaint short flagged bad spans (<= max_span_frames)
-    via SLERP/lerp between clean anchor frames, leaving fast rolls and all good frames 100% untouched.
+    via SLERP/lerp between clean anchor frames, plus per-bone non-root limb IK-singularity snap removal
+    (> limb_snap_deg in a single frame), leaving fast 360-deg root rolls and all good frames untouched.
 
     Returns report dict with spans repaired and before/after quality indicator counts.
     """
@@ -470,9 +471,53 @@ def repair_masked_spans(clip, sk, impact_frames=None, max_span_frames=3):
                     tr["t"][fi] = (1.0 - u) * pa + u * pb
         repaired_spans.append([int(i0), int(i1)])
 
+    # Per-bone non-root limb IK-singularity snap removal (catches 1..6 frame knee/elbow flips)
+    limb_snaps_fixed = 0
+    if limb_snap_deg and limb_snap_deg > 0.0 and T >= 4:
+        from . import reference
+        roles_map = reference.roles(sk)
+        root_skip = {bi for bi, tr in clip.tracks.items() if "t" in tr}
+        if "hips" in roles_map:
+            root_skip.add(roles_map["hips"])
+        for i, p in enumerate(sk.parents):
+            if p < 0:
+                root_skip.add(i)
+        for bi, tr in clip.tracks.items():
+            if bi in root_skip or "r" not in tr or len(tr["r"]) != T:
+                continue
+            qs = tr["r"]
+            dots = np.clip(np.abs(np.sum(qs[:-1] * qs[1:], axis=1)), 0.0, 1.0)
+            steps = np.degrees(2.0 * np.arccos(dots))
+            bad = np.zeros(T, dtype=bool)
+            for t in range(1, T - 1):
+                if steps[t - 1] > limb_snap_deg or steps[t] > limb_snap_deg:
+                    bad[t] = True
+            for t in range(1, T - 1):
+                if bad[t - 1] and bad[t + 1]:
+                    bad[t] = True
+            t = 1
+            while t < T - 1:
+                if bad[t]:
+                    i0 = t
+                    while t < T - 1 and bad[t]:
+                        t += 1
+                    i1 = t
+                    if (i1 - i0) <= 20 and i0 > 0 and i1 < T:
+                        qa, qb = qs[i0 - 1], qs[i1]
+                        if float(np.dot(qa, qb)) < 0.0:
+                            qb = -qb
+                        span = i1 - i0 + 1
+                        for k in range(i0, i1):
+                            u = float(k - (i0 - 1)) / float(span)
+                            qs[k] = mx.q_slerp(qa, qb, u)
+                        limb_snaps_fixed += (i1 - i0)
+                else:
+                    t += 1
+
     after = frame_quality_indicator(clip, sk, impact_frames=impact_frames)
     return {
         "before": before["counts"],
         "after": after["counts"],
         "repaired_spans": repaired_spans,
+        "limb_snaps_fixed": int(limb_snaps_fixed),
     }
