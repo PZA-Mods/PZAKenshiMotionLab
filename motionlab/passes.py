@@ -410,12 +410,20 @@ def _frames(body, spec, fps):
                     # from where it left the ground to its hanging place (the rest leg, a touch bent); a foot that will
                     # land eases from hanging onto its plant in the AIR_SETTLE s before it
                     Rb = mx.q_to_m3(q_body(v0[sl['rot']]))
-                    hang = pel0 + Rb @ body.hang[sd]
+                    # When the pelvis is genuinely inverted (> 105 deg, i.e., upside down in a roll/flip — NOT
+                    # horizontal flight at ~85 deg), tuck the knees toward the chest instead of dangling straight legs.
+                    tilt_rad = float(np.arccos(np.clip(Rb[1, 1], -1.0, 1.0)))
+                    tuck_w = smoothstep((tilt_rad - np.deg2rad(105.0)) / np.deg2rad(45.0))
+                    hang_v = body.hang[sd].copy()
+                    if tuck_w > 1e-4:
+                        tuck_v = np.array([hang_v[0], hang_v[1] * 0.42, hang_v[2] + 0.22 * H])
+                        hang_v = hang_v * (1.0 - tuck_w) + tuck_v * tuck_w
+                    hang = pel0 + Rb @ hang_v
                     if prv:
                         te, pa = prv[-1]; ve = ch(te)
                         rel0 = mx.q_to_m3(q_body(ve[sl['rot']])).T @ (pa - pelvis_at(ve))
                         w = smoothstep((t - te) / AIR_SETTLE)
-                        p = pel0 + Rb @ (rel0 * (1 - w) + body.hang[sd] * w)
+                        p = pel0 + Rb @ (rel0 * (1 - w) + hang_v * w)
                     else:
                         p = hang
                     if nxt and not prv:

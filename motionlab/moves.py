@@ -14,7 +14,7 @@ FALL_FRONT = dict(react=0.12, drop=0.65, bounce=0.07, settle=0.9, travel=0.72, k
 GETUP_BACK = dict(prop=1.0, rise=0.95, stand=0.35)        # prop up on hands / sit up, rise to a crouch, stand
 GETUP_FRONT = dict(push=1.0, kneel=0.8, rise=0.9)         # push up to hands and knees, kneel, stand
 
-KEYS = ('th', 'py', 'pz', 'fz', 'fy', 'fw', 'arm', 'fore', 'spread', 'spine', 'head', 'hw', 'hz', 'hx', 'tk', 'fa', 'fh', 'air')
+KEYS = ('th', 'py', 'pz', 'px', 'yaw', 'fz', 'fy', 'fw', 'arm', 'fore', 'spread', 'spine', 'head', 'hw', 'hz', 'hx', 'tk', 'fa', 'fh', 'air')
 
 
 def _lerp_state(a, b, u):
@@ -81,7 +81,7 @@ SIDE_AMP = dict(L=1.0, R=0.9)
 
 
 def state(**kw):
-    s = dict(th=0.0, py=0.0, pz=0.0, fz=0.0, fy=0.0, fw=0.0, arm=0.0, fore=10.0, spread=0.0, spine=0.0, head=0.0, hw=0.0, hz=0.0, hx=0.1, tk=0.0, fa=0.0, fh=0.0, air=0.0)
+    s = dict(th=0.0, py=0.0, pz=0.0, px=0.0, yaw=0.0, fz=0.0, fy=0.0, fw=0.0, arm=0.0, fore=10.0, spread=0.0, spine=0.0, head=0.0, hw=0.0, hz=0.0, hx=0.1, tk=0.0, fa=0.0, fh=0.0, air=0.0)
     s.update(kw); return s
 
 
@@ -104,14 +104,18 @@ def biped_moves(drv):
         """S(lag) = the body state lag seconds ago; the root follows S(0), the other parts their own lag."""
         s = S(0.0); sp_ = S(LAG['spine']); hd = S(LAG['head'])
         th = np.radians(s['th'])
-        turn = mx.q_axis_angle(X, th)
-        pel = np.array([P0[0], s['py'], P0[2] + s['pz']])
+        yaw = np.radians(s['yaw'])
+        turn_x = mx.q_axis_angle(X, th)
+        turn_y = mx.q_axis_angle([0, 1, 0], yaw)
+        turn = mx.q_mul(turn_y, turn_x)
+        pel = np.array([P0[0] + s['px'], s['py'], P0[2] + s['pz']])
         feet = {'_stance': set()}
         for e, c in drv.legs:
             g = S(LAG['leg_' + e['side']]) if e['side'] in 'LR' else s
             rest = drv.rest_tip[e['name']]
-            planted = rest + np.array([0.0, g['fh'], g['fa']])  # fa: where the planted feet stand (after travel), fh: on a ledge
-            carried = np.array([rest[0], max(ankle[e['name']], g['fy']), pel[2] + g['fz']])
+            ry_g = mx.q_axis_angle([0, 1, 0], np.radians(g['yaw']))
+            planted = np.array([P0[0] + g['px'], 0.0, P0[2] + g['fa']]) + mx.q_rotate(ry_g, rest - np.array([P0[0], 0.0, P0[2]])) + np.array([0.0, g['fh'], 0.0])
+            carried = np.array([pel[0] + (rest[0] - P0[0]), max(ankle[e['name']], g['fy']), pel[2] + g['fz']])
             f = planted * (1 - g['fw']) + carried * g['fw']
             if g['air'] > 0:                           # in the air: the legs hang from the body, feet off the ground
                 hang = pel + mx.q_rotate(turn, rest - P0 + np.array([0.0, 0.02 * L, 0.04 * L]))
@@ -122,7 +126,7 @@ def biped_moves(drv):
             f[1] = max(f[1], ankle[e['name']])
             feet[e['name']] = f
         arms = {e['side']: S(LAG.get('arm_' + e['side'], 0.05)) for e, c in drv.arms}
-        sp = {'root_offset': (0.0, s['py'] - P0[1], s['pz']), 'root_rot': turn, 'feet': feet,
+        sp = {'root_offset': (s['px'], s['py'] - P0[1], s['pz']), 'root_rot': turn, 'feet': feet,
               'arm_swing': {sd: a['arm'] * SIDE_AMP.get(sd, 1.0) for sd, a in arms.items()},
               'forearm_bend': {sd: a['fore'] * SIDE_AMP.get(sd, 1.0) for sd, a in arms.items()},
               'arm_spread': {sd: a['spread'] * SIDE_AMP.get(sd, 1.0) for sd, a in arms.items()},
@@ -204,6 +208,40 @@ def biped_moves(drv):
     roll_keys_fwd = roll_keys(1.3, 2.2 * H0, False)
     roll_keys_dive = roll_keys(1.8, 3.2 * H0, True)
 
+    # Crisp combat dodge rolls (Elden Ring pace ~0.95 s, tight knee tuck, 80 deg spine curl, ground contact):
+    # forward, backward (th: 0 -> -360), left (yaw +90 -> roll -> snap back), right (yaw -90 -> roll -> snap back).
+    def combat_roll_back_keys(T=0.95, trav=2.0 * H0):
+        f = lambda x: x * T
+        return [
+            (0.0, st(arm=8, fore=20, spread=6), 'lin'),
+            (f(0.15), st(th=-22, py=0.66 * H0, pz=-0.08 * trav, arm=-35, fore=65, spread=12, spine=35, head=25), 'smooth'),
+            (f(0.32), st(th=-105, py=0.34 * H0, pz=-0.35 * trav, tk=0.85, arm=-55, fore=95, spread=14, spine=75, head=45), 'smooth'),
+            (f(0.50), st(th=-195, py=0.38 * H0, pz=-0.58 * trav, tk=1.0, arm=-65, fore=95, spread=12, spine=82, head=50), 'smooth'),
+            (f(0.68), st(th=-285, py=0.28 * H0, pz=-0.80 * trav, tk=0.9, arm=-45, fore=75, spread=16, spine=55, head=30), 'smooth'),
+            (f(0.84), st(th=-345, py=0.65 * H0, pz=-0.95 * trav, fa=-trav, arm=-25, fore=45, spread=14, spine=18, head=8), 'smooth'),
+            (T, st(th=-360, pz=-trav, fa=-trav, arm=8, fore=20, spread=6), 'smooth'),
+        ]
+
+    def combat_roll_side_keys(side_sign, T=0.95, trav=2.0 * H0):
+        # side_sign = +1 (left, +X, yaw +90 deg), -1 (right, -X, yaw -90 deg)
+        f = lambda x: x * T
+        y = 85.0 * side_sign
+        dx = trav * side_sign
+        return [
+            (0.0, st(arm=8, fore=20, spread=6), 'lin'),
+            (f(0.14), st(yaw=0.7 * y, th=22, py=0.68 * H0, px=0.08 * dx, arm=-55, fore=45, spread=12, spine=25, head=15), 'smooth'),
+            (f(0.32), st(yaw=y, th=105, py=0.42 * H0, px=0.38 * dx, tk=0.75, arm=-75, fore=85, spread=12, spine=65, head=45), 'smooth'),
+            (f(0.50), st(yaw=y, th=190, py=0.36 * H0, px=0.60 * dx, tk=1.0, arm=-60, fore=95, spread=10, spine=80, head=50), 'smooth'),
+            (f(0.66), st(yaw=y, th=275, py=0.22 * H0, px=0.80 * dx, tk=0.95, arm=-55, fore=85, spread=14, spine=65, head=35), 'smooth'),
+            (f(0.84), st(yaw=0.35 * y, th=345, py=0.66 * H0, px=0.96 * dx, arm=-30, fore=45, spread=14, spine=16, head=8), 'smooth'),
+            (T, st(yaw=0.0, th=360, px=dx, arm=8, fore=20, spread=6), 'smooth'),
+        ]
+
+    dodge_roll_fwd_keys = roll_keys(0.95, 2.2 * H0, False)
+    dodge_roll_back_keys = combat_roll_back_keys()
+    dodge_roll_left_keys = combat_roll_side_keys(+1.0)
+    dodge_roll_right_keys = combat_roll_side_keys(-1.0)
+
     # jumps and landings. Timings from the measured reference jumps (motionlab/reference.py measure_jump); the flight
     # is real gravity (metres, 9.81 m/s^2): rising decelerates ('out' = an exact parabola), falling accelerates ('fall'),
     # while the body travels forward at an even speed ('lin').
@@ -260,6 +298,10 @@ def biped_moves(drv):
             ('getup_front', getup_front_keys, 'get up from the stomach: push up to hands and knees, kneel, stand'),
             ('roll_forward', roll_keys_fwd, 'forward roll from standing: crouch, hands down, tuck, over the back, rise'),
             ('roll_dive', roll_keys_dive, 'dive roll: spring forward, land on the hands, tuck, roll, rise'),
+            ('dodge_roll_forward', dodge_roll_fwd_keys, 'combat forward dodge roll: fast tucked shoulder roll'),
+            ('dodge_roll_back', dodge_roll_back_keys, 'combat backward dodge roll: fast tucked back roll'),
+            ('dodge_roll_left', dodge_roll_left_keys, 'combat left dodge roll: fast tucked lateral roll left'),
+            ('dodge_roll_right', dodge_roll_right_keys, 'combat right dodge roll: fast tucked lateral roll right'),
             ('jump_up', jump_keys(0.0), 'standing jump: crouch, arms swing up, fly (real gravity), land, absorb, stand'),
             ('jump_forward', jump_keys(1.8 * H0), 'standing long jump forward: crouch, swing, fly, land ahead, absorb'),
             ('jump_down', jump_down_keys(), 'step off a 4 ft (1.22 m) ledge: lean, step out, fall, land deep, stand'),
