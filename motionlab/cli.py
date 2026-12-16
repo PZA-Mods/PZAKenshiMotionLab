@@ -7,7 +7,10 @@
 #   python -m motionlab info     <model.glb | model.mesh>
 #   python -m motionlab studio   <model.glb | model.mesh> [--against <Kenshi .skeleton>] [--spec m.move.json] [--audit ref] -o <out folder>
 #   python -m motionlab analyze  <ref clip .glb | .skeleton> -o <out.move.json> [--clip name] [--fps 60]
-#   python -m motionlab synthesize <model.glb | model.mesh> --spec <move.json> -o <out.glb> [--gif out.gif] [--telemetry t.json]
+#   python -m motionlab synthesize <model.glb | model.mesh> --spec <move.json> -o <out.glb> [--amor START:END] [--skinned-clearance] [--gif out.gif]
+#   python -m motionlab refine   <rigged.glb> -o <out.glb> [--clip name] [--amor START:END] [--skinned-clearance]
+#   python -m motionlab retarget <ref.glb> <target.glb | .mesh> -o <out.json> [--mode biped|quadruped] [--iters 40]
+#   python -m motionlab interact <rigged.glb> --object-keys <keys.json> -o <out.glb> [--hands r,l]
 import argparse, json, os, sys
 import numpy as np
 
@@ -114,6 +117,15 @@ def cmd_synthesize(a):
         spec = passes.mirror_spec(a.spec) if a.mirror else a.spec
         clip, tel = passes.synthesize(drv, spec, fps=a.fps, smooth_iters=a.smooth_iters, name=a.name)
     except passes.SpecError as e: sys.exit('synthesize: %s' % e)
+    if a.amor:
+        from . import amor
+        t0, t1 = _parse_amor_window(a.amor, float(clip.times[-1]))
+        tel['amor'] = amor.refine_clip_airborne(clip, m.skeleton, t0, t1)
+    if a.skinned_clearance:
+        from . import skinned_retarget
+        tel['skinned_clearance'] = skinned_retarget.refine_clip_skinned_clearance(
+            clip, m, clearance_m=a.clearance_m
+        )
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     sz = gltf.write_glb(a.out, m, [clip], tails=rm.get('tails'))
     tp = a.telemetry or os.path.splitext(a.out)[0] + '.telemetry.json'
@@ -124,6 +136,150 @@ def cmd_synthesize(a):
              p1['max_hip_dv'], p4['max_hip_dv']))
     print('wrote', tp)
     for w in tel.get('warnings', []): print('warning:', w)
+    if a.gif:
+        rc = gltf.read_clips(a.out); back = gltf.load_glb(a.out)
+        bake.gif_from_clip(back, back.skeleton, rc[clip.name], float(clip.times[-1]), a.gif, fps=a.fps, label=clip.name)
+        print('wrote', a.gif)
+
+
+def _parse_amor_window(spec_str, length_s):
+    s = str(spec_str).strip().lower()
+    if s in ('auto', 'all', 'full'):
+        return 0.0, float(length_s)
+    parts = s.split(':')
+    if len(parts) != 2:
+        sys.exit('invalid --amor window %r (expected START:END in seconds, or auto)' % spec_str)
+    return float(parts[0]), float(parts[1])
+
+
+def _clip_from_glb(path, clip_name=None, fps=30):
+    from . import bake, gltf
+    m = gltf.load_glb(path)
+    if m.skeleton is None:
+        sys.exit('no skin in %s' % path)
+    rc = gltf.read_clips(path)
+    if not rc:
+        sys.exit('no animations in %s' % path)
+    name = clip_name or sorted(rc)[0]
+    if name not in rc:
+        sys.exit('no clip %r (has: %s)' % (name, ', '.join(sorted(rc))))
+    cn = rc[name]
+    length = max(float(ch['times'][-1]) for ch in cn.values())
+    n = max(2, int(round(length * float(fps))) + 1)
+    ts = np.linspace(0.0, length, n)
+    sk = m.skeleton
+    nb = len(sk.names)
+    Q = np.zeros((n, nb, 4), dtype=np.float64)
+    T = np.zeros((n, nb, 3), dtype=np.float64)
+    S = np.zeros((n, nb, 3), dtype=np.float64)
+    for fi, tt in enumerate(ts):
+        t_f, q_f, s_f = bake.sample_read_clip(sk, cn, float(tt))
+        T[fi], Q[fi], S[fi] = t_f, q_f, s_f
+    tracks = {b: {'r': Q[:, b], 't': T[:, b], 's': S[:, b]} for b in range(nb)}
+    return m, bake.Clip(name, ts, tracks, loop=False)
+
+
+def cmd_refine(a):
+    from . import amor, bake, gltf, skinned_retarget
+    m, clip = _clip_from_glb(a.model, a.clip, fps=a.fps)
+    report = {'clip': clip.name, 'frames': len(clip.times)}
+    if a.amor:
+        t0, t1 = _parse_amor_window(a.amor, float(clip.times[-1]))
+        report['amor'] = amor.refine_clip_airborne(clip, m.skeleton, t0, t1)
+    if a.skinned_clearance:
+        report['skinned_clearance'] = skinned_retarget.refine_clip_skinned_clearance(
+            clip, m, clearance_m=a.clearance_m
+        )
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    sz = gltf.write_glb(a.out, m, [clip])
+    rp = a.report or os.path.splitext(a.out)[0] + '.refine.json'
+    with open(rp, 'w', encoding='utf-8') as f:
+        json.dump(report, f, indent=2)
+    print('wrote %s (%.1f KB); report %s' % (a.out, sz / 1024.0, rp))
+    if a.gif:
+        rc = gltf.read_clips(a.out); back = gltf.load_glb(a.out)
+        bake.gif_from_clip(back, back.skeleton, rc[clip.name], float(clip.times[-1]), a.gif, fps=a.fps, label=clip.name)
+        print('wrote', a.gif)
+
+
+def cmd_retarget(a):
+    from . import mathx as mx, reactor, reference
+    sk_src, clip_src, length = reference.load_reference(a.ref)
+    ts, pos_src = reference.sample_positions(sk_src, clip_src, length, fps=a.fps)
+    src_rest_pos = {r: pos_src[r][0] for r in pos_src}
+    src_rest_rot = {r: np.eye(3) for r in pos_src}
+
+    m_tgt = _load(a.target, a.skeleton)
+    if m_tgt.skeleton is None:
+        sys.exit('no skeleton in target %s (pass --skeleton)' % a.target)
+    sk_t = m_tgt.skeleton
+    n_b = len(sk_t.names)
+    W = [None] * n_b
+    for bi in range(n_b):
+        M = mx.trs(sk_t.rest_t[bi], sk_t.rest_q[bi], sk_t.rest_s[bi])
+        p = sk_t.parents[bi]
+        W[bi] = M if p < 0 else (W[p] @ M)
+
+    roles_t = reference.roles(sk_t)
+    tgt_rest_pos = {r: W[bi][:3, 3] for r, bi in roles_t.items()}
+    tgt_rest_rot = {r: W[bi][:3, :3] for r, bi in roles_t.items()}
+    # Map quadruped paws if target is a quadruped skeleton (front hands -> fl/fr, rear feet -> bl/br)
+    if a.mode == 'quadruped':
+        for src_r, q_r in (('l_hand', 'fl_foot'), ('r_hand', 'fr_foot'),
+                           ('l_foot', 'bl_foot'), ('r_foot', 'br_foot')):
+            if src_r in tgt_rest_pos and q_r not in tgt_rest_pos:
+                tgt_rest_pos[q_r] = tgt_rest_pos[src_r]
+                tgt_rest_rot[q_r] = tgt_rest_rot[src_r]
+        pairs = reactor.HUMAN_TO_QUADRUPED_CORRESPONDENCES
+    else:
+        pairs = reactor.BIPED_CORRESPONDENCES
+
+    params, s_pos, _, rep = reactor.optimize_bilevel_retarget(
+        src_rest_pos, src_rest_rot, tgt_rest_pos, tgt_rest_rot,
+        pos_src, pairs=pairs, dt=1.0 / float(a.fps), n_iters=a.iters,
+    )
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    out_data = {
+        'mode': a.mode,
+        'fps': float(a.fps),
+        'frames': len(ts),
+        'report': rep,
+        'params': params.to_dict(),
+    }
+    with open(a.out, 'w', encoding='utf-8') as f:
+        json.dump(out_data, f, indent=2)
+    print('wrote %s (mode=%s, scale=%.3f, loss %.5f -> %.5f)' % (
+        a.out, a.mode, rep['scale'], rep['loss_start'], rep['loss_end']))
+
+
+def cmd_interact(a):
+    from . import bake, gltf, mathx as mx, mochi
+    m, clip = _clip_from_glb(a.model, a.clip, fps=a.fps)
+    with open(a.object_keys, 'r', encoding='utf-8') as f:
+        od = json.load(f)
+    kt = [float(k['t']) for k in od['keyframes']]
+    kp = [k['pos'] for k in od['keyframes']]
+    kr = [mx.q_to_m3(mx.q_exp(np.deg2rad(k.get('rot_deg', [0, 0, 0])))) for k in od['keyframes']]
+    _, obj_pos, obj_rot = mochi.author_from_sparse_keyframes(kt, kp, kr, fps=a.fps)
+    # Match clip frame count
+    T = len(clip.times)
+    if len(obj_pos) != T:
+        u_src = np.linspace(0.0, 1.0, len(obj_pos))
+        u_dst = np.linspace(0.0, 1.0, T)
+        obj_pos = np.column_stack([np.interp(u_dst, u_src, obj_pos[:, c]) for c in range(3)])
+        idx = np.clip(np.round(u_dst * (len(obj_rot) - 1)).astype(int), 0, len(obj_rot) - 1)
+        obj_rot = obj_rot[idx]
+    surf = np.asarray(od.get('surface_points', [[0.0, 0.0, 0.0]]), dtype=np.float64)
+    hands = tuple(h.strip().lower() for h in a.hands.split(',') if h.strip())
+    rep = mochi.refine_clip_object_interaction(
+        clip, m.skeleton, obj_pos, obj_rot, surf, hands=hands, thresh_m=a.thresh_m
+    )
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    sz = gltf.write_glb(a.out, m, [clip])
+    rp = a.report or os.path.splitext(a.out)[0] + '.interact.json'
+    with open(rp, 'w', encoding='utf-8') as f:
+        json.dump(rep, f, indent=2)
+    print('wrote %s (%.1f KB); report %s' % (a.out, sz / 1024.0, rp))
     if a.gif:
         rc = gltf.read_clips(a.out); back = gltf.load_glb(a.out)
         bake.gif_from_clip(back, back.skeleton, rc[clip.name], float(clip.times[-1]), a.gif, fps=a.fps, label=clip.name)
@@ -204,10 +360,37 @@ def main(argv=None):
     sy.add_argument('--telemetry', help='telemetry JSON path (default <out>.telemetry.json)')
     sy.add_argument('--gif', help='optional preview GIF path')
     sy.add_argument('--mirror', action='store_true', help='mirror the sheet left <-> right first (Kenshi draws weapons in the right hand)')
+    sy.add_argument('--amor', metavar='START:END', help='apply AMOR airborne trajectory optimization over START:END seconds (or "auto")')
+    sy.add_argument('--skinned-clearance', action='store_true', dest='skinned_clearance',
+                    help='apply geometry-aware skinned torso/head clearance IK (fixes bulky Shek / slider arm clipping)')
+    sy.add_argument('--clearance-m', type=float, default=0.035, dest='clearance_m',
+                    help='surface clearance margin in metres for --skinned-clearance (default 0.035)')
+
+    rf = sub.add_parser('refine', help='apply AMOR airborne and/or Skinned Retargeting clearance to a rigged .glb clip')
+    rf.add_argument('model'); rf.add_argument('-o', '--out', required=True)
+    rf.add_argument('--clip'); rf.add_argument('--fps', type=int, default=30)
+    rf.add_argument('--amor', metavar='START:END', help='airborne window START:END seconds (or "auto")')
+    rf.add_argument('--skinned-clearance', action='store_true', dest='skinned_clearance')
+    rf.add_argument('--clearance-m', type=float, default=0.035, dest='clearance_m')
+    rf.add_argument('--report', help='report JSON path'); rf.add_argument('--gif')
+
+    rt = sub.add_parser('retarget', help='ReActor physics-aware bilevel retargeting from a reference .glb to a target race/creature')
+    rt.add_argument('ref'); rt.add_argument('target'); rt.add_argument('-o', '--out', required=True)
+    rt.add_argument('--skeleton'); rt.add_argument('--mode', choices=('biped', 'quadruped'), default='biped')
+    rt.add_argument('--fps', type=int, default=30); rt.add_argument('--iters', type=int, default=40)
+
+    ia = sub.add_parser('interact', help='MOCHI object/weapon/prop wrist contact lock from sparse keyframes')
+    ia.add_argument('model'); ia.add_argument('--object-keys', required=True, dest='object_keys')
+    ia.add_argument('-o', '--out', required=True); ia.add_argument('--clip')
+    ia.add_argument('--fps', type=int, default=30); ia.add_argument('--hands', default='r,l')
+    ia.add_argument('--thresh-m', type=float, default=0.08, dest='thresh_m')
+    ia.add_argument('--report'); ia.add_argument('--gif')
 
     a = ap.parse_args(argv)
     {'rig': cmd_rig, 'export': cmd_export, 'decimate': cmd_decimate, 'sequence': cmd_sequence,
-     'view': cmd_view, 'info': cmd_info, 'studio': cmd_studio, 'analyze': cmd_analyze, 'synthesize': cmd_synthesize}[a.cmd](a)
+     'view': cmd_view, 'info': cmd_info, 'studio': cmd_studio, 'analyze': cmd_analyze,
+     'synthesize': cmd_synthesize, 'refine': cmd_refine, 'retarget': cmd_retarget,
+     'interact': cmd_interact}[a.cmd](a)
 
 
 if __name__ == '__main__':
