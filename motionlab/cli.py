@@ -11,6 +11,7 @@
 #   python -m motionlab refine   <rigged.glb> -o <out.glb> [--clip name] [--amor START:END] [--skinned-clearance]
 #   python -m motionlab retarget <ref.glb> <target.glb | .mesh> -o <out.json> [--mode biped|quadruped] [--iters 40]
 #   python -m motionlab interact <rigged.glb> --object-keys <keys.json> -o <out.glb> [--hands r,l]
+#   python -m motionlab auto     <video.mp4 | anim.hkx | ref.glb | move.json> -o <out folder> [--race human_male|shek_male|hive_worker|skeleton]
 import argparse, json, os, sys
 import numpy as np
 
@@ -299,6 +300,16 @@ def cmd_interact(a):
         print('wrote', a.gif)
 
 
+def cmd_auto(a):
+    from . import auto
+    auto.run_auto(
+        a.input, a.out, name=a.name, race=a.race, mesh=a.mesh, skeleton=a.skeleton,
+        kenshi_dir=a.kenshi_dir, fps=a.fps, amor_window=a.amor, clearance_m=a.clearance_m,
+        moving_cam=a.moving_cam, strict_conf=a.strict_conf, mirror=a.mirror,
+        make_gif=not a.no_gif, skip_footskate=a.no_footskate, skip_masked_spans=a.no_masked_spans,
+    )
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='motionlab', description="PZA's Kenshi Motion Lab: rig and animate models from code")
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -407,11 +418,30 @@ def main(argv=None):
     ia.add_argument('--thresh-m', type=float, default=0.08, dest='thresh_m')
     ia.add_argument('--report'); ia.add_argument('--gif')
 
+    au = sub.add_parser('auto', help='one-command automated pipeline (.mp4/.hkx/.glb/.move.json -> cleaned Kenshi .skeleton + GIF + sheet)')
+    au.add_argument('input', help='input .mp4/.mov, .hkx, .glb, or .move.json')
+    au.add_argument('-o', '--out', required=True, help='output folder')
+    au.add_argument('--name', help='clip name (default: input stem)')
+    au.add_argument('--race', default='human_male',
+                    choices=('human_male', 'human_female', 'shek_male', 'shek_female', 'hive_worker', 'skeleton'))
+    au.add_argument('--mesh', help='explicit target .mesh or .glb (overrides --race)')
+    au.add_argument('--skeleton', help='explicit target .skeleton (overrides --race)')
+    au.add_argument('--kenshi-dir', dest='kenshi_dir', help='Kenshi install root (default: $KENSHI_DIR or Steam path)')
+    au.add_argument('--fps', type=int, default=30)
+    au.add_argument('--amor', metavar='START:END', help='optional AMOR airborne window START:END seconds (or "auto")')
+    au.add_argument('--clearance-m', type=float, default=0.035, dest='clearance_m')
+    au.add_argument('--moving-cam', action='store_true', dest='moving_cam')
+    au.add_argument('--strict-conf', action='store_true', dest='strict_conf')
+    au.add_argument('--mirror', action='store_true')
+    au.add_argument('--no-gif', action='store_true', dest='no_gif')
+    au.add_argument('--no-footskate', action='store_true', dest='no_footskate')
+    au.add_argument('--no-masked-spans', action='store_true', dest='no_masked_spans')
+
     a = ap.parse_args(argv)
     {'rig': cmd_rig, 'export': cmd_export, 'decimate': cmd_decimate, 'sequence': cmd_sequence,
      'view': cmd_view, 'info': cmd_info, 'studio': cmd_studio, 'analyze': cmd_analyze,
      'synthesize': cmd_synthesize, 'refine': cmd_refine, 'retarget': cmd_retarget,
-     'interact': cmd_interact}[a.cmd](a)
+     'interact': cmd_interact, 'auto': cmd_auto}[a.cmd](a)
 
 
 if __name__ == '__main__':
