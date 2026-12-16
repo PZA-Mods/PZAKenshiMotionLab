@@ -14,7 +14,8 @@ FALL_FRONT = dict(react=0.12, drop=0.65, bounce=0.07, settle=0.9, travel=0.72, k
 GETUP_BACK = dict(prop=1.0, rise=0.95, stand=0.35)        # prop up on hands / sit up, rise to a crouch, stand
 GETUP_FRONT = dict(push=1.0, kneel=0.8, rise=0.9)         # push up to hands and knees, kneel, stand
 
-KEYS = ('th', 'py', 'pz', 'px', 'yaw', 'fz', 'fy', 'fw', 'arm', 'fore', 'spread', 'spine', 'head', 'hw', 'hz', 'hx', 'tk', 'fa', 'fh', 'air')
+KEYS = ('th', 'py', 'pz', 'px', 'yaw', 'roll', 'chest_yaw', 'stagger', 'toe_pt', 'arm_asym',
+        'fz', 'fy', 'fw', 'arm', 'fore', 'spread', 'spine', 'head', 'hw', 'hz', 'hx', 'tk', 'fa', 'fh', 'air')
 
 
 def _lerp_state(a, b, u):
@@ -81,7 +82,8 @@ SIDE_AMP = dict(L=1.0, R=0.9)
 
 
 def state(**kw):
-    s = dict(th=0.0, py=0.0, pz=0.0, px=0.0, yaw=0.0, fz=0.0, fy=0.0, fw=0.0, arm=0.0, fore=10.0, spread=0.0, spine=0.0, head=0.0, hw=0.0, hz=0.0, hx=0.1, tk=0.0, fa=0.0, fh=0.0, air=0.0)
+    s = dict(th=0.0, py=0.0, pz=0.0, px=0.0, yaw=0.0, roll=0.0, chest_yaw=0.0, stagger=0.0, toe_pt=0.0, arm_asym=0.0,
+             fz=0.0, fy=0.0, fw=0.0, arm=0.0, fore=10.0, spread=0.0, spine=0.0, head=0.0, hw=0.0, hz=0.0, hx=0.1, tk=0.0, fa=0.0, fh=0.0, air=0.0)
     s.update(kw); return s
 
 
@@ -105,34 +107,45 @@ def biped_moves(drv):
         s = S(0.0); sp_ = S(LAG['spine']); hd = S(LAG['head'])
         th = np.radians(s['th'])
         yaw = np.radians(s['yaw'])
+        rl = np.radians(s['roll'])
         turn_x = mx.q_axis_angle(X, th)
         turn_y = mx.q_axis_angle([0, 1, 0], yaw)
-        turn = mx.q_mul(turn_y, turn_x)
+        turn_z = mx.q_axis_angle([0, 0, 1], rl)
+        turn = mx.q_mul(turn_y, mx.q_mul(turn_x, turn_z))
         pel = np.array([P0[0] + s['px'], s['py'], P0[2] + s['pz']])
         feet = {'_stance': set()}
+        foot_delta = {}
         for e, c in drv.legs:
             g = S(LAG['leg_' + e['side']]) if e['side'] in 'LR' else s
             rest = drv.rest_tip[e['name']]
+            sgn = 0.5 if e['side'] == 'L' else -0.5
+            stag_z = sgn * g['stagger']
             ry_g = mx.q_axis_angle([0, 1, 0], np.radians(g['yaw']))
-            planted = np.array([P0[0] + g['px'], 0.0, P0[2] + g['fa']]) + mx.q_rotate(ry_g, rest - np.array([P0[0], 0.0, P0[2]])) + np.array([0.0, g['fh'], 0.0])
-            carried = np.array([pel[0] + (rest[0] - P0[0]), max(ankle[e['name']], g['fy']), pel[2] + g['fz']])
+            planted = np.array([P0[0] + g['px'], 0.0, P0[2] + g['fa'] + stag_z]) + mx.q_rotate(ry_g, rest - np.array([P0[0], 0.0, P0[2]])) + np.array([0.0, g['fh'], 0.0])
+            carried = np.array([pel[0] + (rest[0] - P0[0]), max(ankle[e['name']], g['fy']), pel[2] + g['fz'] + stag_z])
             f = planted * (1 - g['fw']) + carried * g['fw']
-            if g['air'] > 0:                           # in the air: the legs hang from the body, feet off the ground
-                hang = pel + mx.q_rotate(turn, rest - P0 + np.array([0.0, 0.02 * L, 0.04 * L]))
+            if g['air'] > 0:                           # in the air: the legs hang from the body, staggered naturally
+                hang = pel + mx.q_rotate(turn, rest - P0 + np.array([0.0, 0.02 * L, 0.04 * L + stag_z]))
                 f = f * (1 - g['air']) + hang * g['air']
-            if g['tk'] > 0:                            # tucked: feet drawn up under the body, in the body's own frame
-                tuck = pel + mx.q_rotate(turn, np.array([rest[0] - P0[0], -0.38 * L, 0.12 * L]))
+            if g['tk'] > 0:                            # tucked: feet drawn up under the body, staggered for athletic tuck
+                tuck = pel + mx.q_rotate(turn, np.array([rest[0] - P0[0], -0.38 * L, 0.12 * L + 0.65 * stag_z]))
                 f = f * (1 - g['tk']) + tuck * g['tk']
             f[1] = max(f[1], ankle[e['name']])
             feet[e['name']] = f
+            if abs(g['toe_pt']) > 0.5:
+                foot_delta[e['name']] = mx.q_axis_angle(X, np.radians(g['toe_pt']))
         arms = {e['side']: S(LAG.get('arm_' + e['side'], 0.05)) for e, c in drv.arms}
+        body_rot = mx.q_mul(mx.q_axis_angle([0, 1, 0], np.radians(sp_['chest_yaw'])),
+                            mx.q_axis_angle(X, np.radians(sp_['spine'])))
         sp = {'root_offset': (s['px'], s['py'] - P0[1], s['pz']), 'root_rot': turn, 'feet': feet,
-              'arm_swing': {sd: a['arm'] * SIDE_AMP.get(sd, 1.0) for sd, a in arms.items()},
-              'forearm_bend': {sd: a['fore'] * SIDE_AMP.get(sd, 1.0) for sd, a in arms.items()},
+              'arm_swing': {sd: a['arm'] * SIDE_AMP.get(sd, 1.0) + (a['arm_asym'] if sd == 'L' else -a['arm_asym']) for sd, a in arms.items()},
+              'forearm_bend': {sd: a['fore'] * SIDE_AMP.get(sd, 1.0) + (0.25 * a['arm_asym'] if sd == 'L' else -0.25 * a['arm_asym']) for sd, a in arms.items()},
               'arm_spread': {sd: a['spread'] * SIDE_AMP.get(sd, 1.0) for sd, a in arms.items()},
-              'body_rot': mx.q_axis_angle(X, np.radians(sp_['spine'])), 'head_rot': mx.q_axis_angle(X, np.radians(hd['head'])),
+              'body_rot': body_rot, 'head_rot': mx.q_axis_angle(X, np.radians(hd['head'])),
               'feet_follow_body': (s['fw'] > 0.5 and s['th'] < 0) or s['tk'] > 0.5,   # on the back / tucked: feet go with the body
               'elbows_out': 0.8 if 45 < s['th'] < 135 else 0.0, 'knee_floor': 0.035 * H0, 'body_floor': 0.03 * H0}
+        if foot_delta:
+            sp['foot_delta'] = foot_delta
         if s['hw'] > 0.5:                              # hands planted: under the shoulder, hz / hx in arm lengths
             sp['hands_down'] = {}                      # the driver places them from the REAL shoulder after posing
             for e, c in drv.arms:
@@ -256,13 +269,21 @@ def biped_moves(drv):
         y_to = 1.04 * H0                               # pelvis at toe-off (legs straight, on the toes)
         td = t0 + T; air_ease = {'py': 'out', 'pz': 'lin', '*': 'smooth'}; fall_ease = {'py': 'fall', 'pz': 'lin', '*': 'smooth'}
         lead = 0.12 * H0 if trav else 0.0              # the feet reach ahead of the body to land
+        st_to = 0.24 * H0 if trav else 0.16 * H0       # athletic staggered stance (measured 0.52-0.78 H max)
+        st_air = 0.42 * H0 if trav else 0.26 * H0
+        st_lnd = 0.34 * H0 if trav else 0.20 * H0
         return [(0.0, st(arm=4, fore=14, spread=4), 'lin'),
-                (J['crouch_t'], st(py=0.72 * H0, th=28 if trav else 22, spine=14, arm=56, fore=26, spread=10, head=-10), 'smooth'),
-                (t0, st(py=y_to, pz=0.12 * trav, th=8 if trav else 4, spine=-2, arm=-88, fore=48, spread=14, head=0), {'py': 'into', 'pz': 'into', '*': 'smooth'}),
-                (t0 + T / 2, st(py=y_to + rise, pz=0.12 * trav + 0.5 * (0.76 * trav), th=6, air=1.0, tk=0.72, fa=trav,
-                                arm=-76, fore=62, spread=18, spine=4, head=-4), {'fa': 'fall', **air_ease}),
-                (td, st(py=1.0 * H0, pz=0.88 * trav - lead, th=4 if trav else 2, fa=trav, arm=-38, fore=42, spread=24, head=-6), fall_ease),
-                (td + J['dip_after'], st(py=0.66 * H0, pz=trav - 0.3 * lead, th=26, spine=14, fa=trav, arm=-28, fore=52, spread=22, head=-8), {'py': 'carry', 'pz': 'carry', '*': 'out'}),
+                (J['crouch_t'], st(py=0.72 * H0, th=28 if trav else 22, yaw=-8, roll=4, chest_yaw=12, spine=16,
+                                   stagger=st_to, arm=58, fore=28, spread=10, arm_asym=-12, head=-10), 'smooth'),
+                (t0, st(py=y_to, pz=0.12 * trav, th=8 if trav else 4, yaw=6, roll=-4, chest_yaw=-10, spine=-2,
+                        stagger=st_to, toe_pt=45, arm=-88, fore=48, spread=14, arm_asym=16, head=0), {'py': 'into', 'pz': 'into', '*': 'smooth'}),
+                (t0 + T / 2, st(py=y_to + rise, pz=0.12 * trav + 0.5 * (0.76 * trav), th=6, yaw=10, roll=-6, chest_yaw=-16,
+                                air=1.0, tk=0.72, fa=trav, stagger=st_air, toe_pt=55,
+                                arm=-72, fore=64, spread=20, arm_asym=20, spine=6, head=-4), {'fa': 'fall', **air_ease}),
+                (td, st(py=1.0 * H0, pz=0.88 * trav - lead, th=4 if trav else 2, yaw=6, roll=-3, chest_yaw=-10,
+                        fa=trav, stagger=st_lnd, toe_pt=18, arm=-36, fore=42, spread=28, arm_asym=14, head=-6), fall_ease),
+                (td + J['dip_after'], st(py=0.66 * H0, pz=trav - 0.3 * lead, th=26, yaw=-6, roll=4, chest_yaw=12, spine=16,
+                                         fa=trav, stagger=st_lnd, arm=-24, fore=54, spread=26, arm_asym=-10, head=-8), {'py': 'carry', 'pz': 'carry', '*': 'out'}),
                 (td + J['up_after'], st(pz=trav, fa=trav, arm=4, fore=14, spread=4), 'smooth'),
                 (td + J['up_after'] + 0.25, st(pz=trav, fa=trav, arm=4, fore=14, spread=4), 'lin')]
 
@@ -270,23 +291,33 @@ def biped_moves(drv):
         h = LEDGE; drop = h - 0.02 * H0; tf = np.sqrt(2 * drop / G); step = 0.55 * H0; vz = 1.1   # m/s off the edge
         t_leave = 0.75; td = t_leave + tf; ztd = step + vz * tf
         return [(0.0, st(py=H0 + h, fh=h, arm=4, fore=14, spread=4), 'lin'),
-                (0.45, st(py=H0 + h - 0.07 * H0, pz=0.3 * step, fh=h, th=12, arm=12, fore=24, spread=12, head=-14), 'smooth'),
-                (t_leave, st(py=H0 + h - 0.02 * H0, pz=step, fh=0.0, fa=ztd, air=1.0, tk=0.35, th=8, arm=-48, fore=48, spread=24, head=-14), 'smooth'),
-                (td, st(py=H0, pz=ztd - 0.08 * H0, fa=ztd, th=6, arm=-32, fore=38, spread=38, head=-10), {'py': 'fall', 'pz': 'lin', '*': 'smooth'}),
-                (td + 0.27, st(py=0.52 * H0, pz=ztd, fa=ztd, th=30, spine=16, arm=-20, fore=42, spread=44, head=-6), {'py': 'carry', 'pz': 'carry', '*': 'out'}),
+                (0.45, st(py=H0 + h - 0.07 * H0, pz=0.3 * step, fh=h, th=14, yaw=-8, chest_yaw=12, stagger=0.28 * H0,
+                          arm=12, fore=26, spread=14, arm_asym=-14, head=-14), 'smooth'),
+                (t_leave, st(py=H0 + h - 0.02 * H0, pz=step, fh=0.0, fa=ztd, air=1.0, tk=0.38, th=8, yaw=12, roll=-6, chest_yaw=-16,
+                             stagger=0.45 * H0, toe_pt=52, arm=-46, fore=50, spread=28, arm_asym=22, head=-14), 'smooth'),
+                (td, st(py=H0, pz=ztd - 0.08 * H0, fa=ztd, th=6, yaw=8, roll=-4, chest_yaw=-12, stagger=0.38 * H0, toe_pt=20,
+                        arm=-30, fore=40, spread=40, arm_asym=14, head=-10), {'py': 'fall', 'pz': 'lin', '*': 'smooth'}),
+                (td + 0.27, st(py=0.52 * H0, pz=ztd, fa=ztd, th=30, yaw=-8, roll=5, chest_yaw=16, spine=18, stagger=0.38 * H0,
+                               arm=-18, fore=46, spread=44, arm_asym=-12, head=-6), {'py': 'carry', 'pz': 'carry', '*': 'out'}),
                 (td + 0.80, st(pz=ztd, fa=ztd, arm=4, fore=14, spread=4), 'smooth'),
                 (td + 1.05, st(pz=ztd, fa=ztd, arm=4, fore=14, spread=4), 'lin')]
 
     def land_keys(L_, hard):
         top = H0 + L_['drop'] * H0; td = L_['touch']
-        k = [(0.0, st(py=top, air=1.0, tk=0.35, arm=-56 if hard else -44, fore=48, spread=28 if hard else 22, th=6, head=-10), 'lin'),
-             (td, st(py=H0, arm=-38 if hard else -32, fore=44, spread=36 if hard else 28, head=-8), 'fall')]
+        st_lnd = 0.36 * H0 if hard else 0.26 * H0
+        k = [(0.0, st(py=top, air=1.0, tk=0.38, yaw=10, roll=-5, chest_yaw=-14, stagger=st_lnd, toe_pt=48,
+                      arm=-54 if hard else -42, fore=50, spread=30 if hard else 24, arm_asym=18, th=6, head=-10), 'lin'),
+             (td, st(py=H0, yaw=6, roll=-3, chest_yaw=-10, stagger=st_lnd, toe_pt=16,
+                     arm=-36 if hard else -30, fore=44, spread=38 if hard else 30, arm_asym=12, head=-8), 'fall')]
         if hard:                                       # a deep crouch, a hand down, a moment before standing
-            k += [(td + L_['dip_after'], st(py=0.86 * L_['dip'] * H0, th=64, spine=30, hw=1.0, hz=0.15, hx=0.2, arm=-45, fore=42, spread=24, head=-12), {'py': 'carry', '*': 'out'}),
-                  (td + L_['dip_after'] + L_['hold'], st(py=0.92 * L_['dip'] * H0, th=60, spine=28, hw=1.0, hz=0.12, hx=0.2, arm=-40, fore=40, spread=20, head=0), 'smooth'),
+            k += [(td + L_['dip_after'], st(py=0.86 * L_['dip'] * H0, th=64, yaw=-10, roll=6, chest_yaw=18, spine=30,
+                                            stagger=st_lnd, hw=1.0, hz=0.15, hx=0.2, arm=-45, fore=42, spread=26, arm_asym=-10, head=-12), {'py': 'carry', '*': 'out'}),
+                  (td + L_['dip_after'] + L_['hold'], st(py=0.92 * L_['dip'] * H0, th=60, yaw=-8, roll=4, chest_yaw=14, spine=28,
+                                                         stagger=st_lnd, hw=1.0, hz=0.12, hx=0.2, arm=-40, fore=40, spread=22, arm_asym=-8, head=0), 'smooth'),
                   (td + L_['up_after'], st(arm=4, fore=14, spread=4), 'smooth')]
         else:
-            k += [(td + L_['dip_after'], st(py=L_['dip'] * H0, th=22, spine=12, arm=-24, fore=48, spread=32, head=-6), {'py': 'carry', '*': 'out'}),
+            k += [(td + L_['dip_after'], st(py=L_['dip'] * H0, th=22, yaw=-8, roll=4, chest_yaw=14, spine=14,
+                                            stagger=st_lnd, arm=-22, fore=48, spread=34, arm_asym=-12, head=-6), {'py': 'carry', '*': 'out'}),
                   (td + L_['up_after'], st(arm=4, fore=14, spread=4), 'smooth')]
         k.append((k[-1][0] + 0.25, st(arm=4, fore=14, spread=4), 'lin'))
         return k
