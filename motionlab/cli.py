@@ -126,6 +126,9 @@ def cmd_synthesize(a):
         tel['skinned_clearance'] = skinned_retarget.refine_clip_skinned_clearance(
             clip, m, clearance_m=a.clearance_m
         )
+    if not a.no_anatomy_repair:
+        from . import anatomy_critic
+        tel['anatomy'] = anatomy_critic.repair_clip_recursive(clip, m.skeleton)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     sz = gltf.write_glb(a.out, m, [clip], tails=rm.get('tails'))
     tp = a.telemetry or os.path.splitext(a.out)[0] + '.telemetry.json'
@@ -190,6 +193,9 @@ def cmd_refine(a):
         report['skinned_clearance'] = skinned_retarget.refine_clip_skinned_clearance(
             clip, m, clearance_m=a.clearance_m
         )
+    if a.anatomy_repair:
+        from . import anatomy_critic
+        report['anatomy'] = anatomy_critic.repair_clip_recursive(clip, m.skeleton)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     sz = gltf.write_glb(a.out, m, [clip])
     rp = a.report or os.path.splitext(a.out)[0] + '.refine.json'
@@ -365,13 +371,17 @@ def main(argv=None):
                     help='apply geometry-aware skinned torso/head clearance IK (fixes bulky Shek / slider arm clipping)')
     sy.add_argument('--clearance-m', type=float, default=0.035, dest='clearance_m',
                     help='surface clearance margin in metres for --skinned-clearance (default 0.035)')
+    sy.add_argument('--no-anatomy-repair', action='store_true', dest='no_anatomy_repair',
+                    help='disable automatic Layer 2 recursive anatomy critic & wrist/elbow repair')
 
-    rf = sub.add_parser('refine', help='apply AMOR airborne and/or Skinned Retargeting clearance to a rigged .glb clip')
+    rf = sub.add_parser('refine', help='apply AMOR airborne, Skinned Retargeting clearance, and/or Anatomy Repair to a rigged .glb clip')
     rf.add_argument('model'); rf.add_argument('-o', '--out', required=True)
     rf.add_argument('--clip'); rf.add_argument('--fps', type=int, default=30)
     rf.add_argument('--amor', metavar='START:END', help='airborne window START:END seconds (or "auto")')
     rf.add_argument('--skinned-clearance', action='store_true', dest='skinned_clearance')
     rf.add_argument('--clearance-m', type=float, default=0.035, dest='clearance_m')
+    rf.add_argument('--anatomy-repair', action='store_true', dest='anatomy_repair',
+                    help='run Layer 2 recursive anatomy critic & wrist/elbow repair')
     rf.add_argument('--report', help='report JSON path'); rf.add_argument('--gif')
 
     rt = sub.add_parser('retarget', help='ReActor physics-aware bilevel retargeting from a reference .glb to a target race/creature')

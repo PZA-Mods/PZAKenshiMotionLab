@@ -1,0 +1,350 @@
+# PZA's Kenshi Motion Lab - Layer 2: Anatomical Critic & Recursive Self-Repair Loop.
+# Uses Layer 1 Learned Kenshi Anatomy Prior (motionlab/data/kenshi_anatomy_prior.json).
+# Author: PZA. Licence: GPLv3 or later.
+"""Strict anatomical grader and recursive swing-twist repair loop.
+
+Detects and permanently repairs:
+  - Backwards / over-twisted hands (wrist twist/swing exceeding Kenshi's empirical ROM)
+  - Illegal elbow/knee axial twist (Kenshi elbows & knees are pure 1-DOF hinges: 0 deg twist)
+  - Out-of-manifold shoulder, spine, neck, and limb rotations
+
+Recursive loop: Grade -> Decompose & Redistribute (wrist excess -> shoulder roll; elbow
+twist -> shoulder roll) -> Clamp onto Learned Kenshi Manifold -> Temporal Smooth -> Re-Grade
+until violations == 0 or convergence.
+"""
+import json
+import os
+import numpy as np
+from . import mathx as mx
+
+PRIOR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "kenshi_anatomy_prior.json")
+
+# Conservative anatomical wrist caps (tighter than raw p99 so hands never look twisted/backwards)
+WRIST_SWING_CAP_DEG = 72.0
+WRIST_TOTAL_CAP_DEG = 85.0
+HINGE_TWIST_TOL_DEG = 5.0
+
+
+def load_prior(path=PRIOR_PATH):
+    """Load the learned Kenshi anatomy prior JSON."""
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def swing_twist_decompose(dq, axis):
+    """Decompose unit delta quaternion dq = q_swing * q_twist around unit axis.
+
+    Returns (q_swing, q_twist, twist_signed_rad, swing_rad).
+    """
+    q = np.asarray(dq, dtype=np.float64)
+    n = np.linalg.norm(q)
+    if n < 1e-12:
+        ident = mx.q_identity()
+        return ident, ident, 0.0, 0.0
+    q = q / n
+    if q[3] < 0.0:
+        q = -q
+    ax = mx.norm(axis)
+    proj = float(np.dot(q[:3], ax)) * ax
+    qt = np.array([proj[0], proj[1], proj[2], q[3]], dtype=np.float64)
+    nt = np.linalg.norm(qt)
+    qt = mx.q_identity() if nt < 1e-12 else (qt / nt)
+    qs = mx.q_mul(q, mx.q_conj(qt))
+    if qs[3] < 0.0:
+        qs = -qs
+    tw_vec = mx.q_log(qt)
+    sw_vec = mx.q_log(qs)
+    tw_signed = float(np.dot(tw_vec, ax))
+    sw_mag = float(np.linalg.norm(sw_vec))
+    return qs, qt, tw_signed, sw_mag
+
+
+def _bone_axes(sk):
+    """Compute each bone's longitudinal unit axis in its own local frame (pointing to primary child)."""
+    n_b = len(sk.names)
+    children = [[] for _ in range(n_b)]
+    for i, p in enumerate(sk.parents):
+        if 0 <= p < n_b:
+            children[p].append(i)
+    axes = []
+    for i in range(n_b):
+        vecs = [np.asarray(sk.rest_t[c], float) for c in children[i]
+                if np.linalg.norm(sk.rest_t[c]) > 1e-4]
+        if vecs:
+            axes.append(mx.norm(vecs[0]))
+        else:
+            # Leaf bone (e.g. hand with no fingers): align with parent's direction into this bone
+            rt = np.asarray(sk.rest_t[i], float)
+            axes.append(mx.norm(rt) if np.linalg.norm(rt) > 1e-4 else np.array([1.0, 0.0, 0.0]))
+    return axes
+
+
+def _role_bounds(role, prior_roles, margin_deg=5.0):
+    """Return (tw_min_deg, tw_max_deg, sw_max_deg, tot_max_deg, is_hinge) for a role."""
+    d = prior_roles.get(role)
+    if d is None:
+        return -90.0, 90.0, 120.0, 135.0, False
+    is_hinge = float(d.get("hinge_dominance", 0.0)) >= 0.98 and float(d.get("twist_abs_p99_deg", 99.0)) <= 2.0
+    if is_hinge:
+        tw_min, tw_max = -HINGE_TWIST_TOL_DEG, HINGE_TWIST_TOL_DEG
+    else:
+        tw_min = float(d["twist_p01_deg"]) - margin_deg
+        tw_max = float(d["twist_p99_deg"]) + margin_deg
+    sw_max = float(d["swing_p99_deg"]) + margin_deg
+    tot_max = float(d["total_p99_deg"]) + margin_deg
+    if role in ("l_hand", "r_hand"):
+        sw_max = min(sw_max, WRIST_SWING_CAP_DEG)
+        tot_max = min(tot_max, WRIST_TOTAL_CAP_DEG)
+    return tw_min, tw_max, sw_max, tot_max, is_hinge
+
+
+def grade_clip(clip, sk, prior=None, margin_deg=5.0):
+    """Grade every frame and anatomical role of a MotionLab Clip against the Kenshi Anatomy Prior.
+
+    Returns scorecard dict with 'passed', 'total_violations', 'worst_frames', and 'per_role'.
+    """
+    from . import reference
+    if prior is None:
+        prior = load_prior()
+    prior_roles = prior.get("roles", {})
+    roles_map = reference.roles(sk)
+    axes = _bone_axes(sk)
+    T = len(clip.times)
+
+    per_role = {}
+    violations = []
+
+    for role, bi in roles_map.items():
+        if role not in prior_roles:
+            continue
+        tr = clip.tracks.get(bi, {})
+        if "r" not in tr:
+            continue
+        q_track = tr["r"]
+        q_rest = np.asarray(sk.rest_q[bi], dtype=np.float64)
+        q_rest_inv = mx.q_conj(q_rest)
+        ax = axes[bi]
+        tw_min, tw_max, sw_max, tot_max, is_hinge = _role_bounds(role, prior_roles, margin_deg=margin_deg)
+
+        max_tw = 0.0
+        max_sw = 0.0
+        max_tot = 0.0
+        role_viols = 0
+        for fi in range(T):
+            dq = mx.q_mul(q_rest_inv, q_track[fi])
+            _, _, tw_r, sw_r = swing_twist_decompose(dq, ax)
+            tw_d = float(np.rad2deg(tw_r))
+            sw_d = float(np.rad2deg(sw_r))
+            tot_d = float(np.rad2deg(np.linalg.norm(mx.q_log(dq))))
+            max_tw = max(max_tw, abs(tw_d))
+            max_sw = max(max_sw, sw_d)
+            max_tot = max(max_tot, tot_d)
+
+            excess_tw = max(tw_min - tw_d, tw_d - tw_max, 0.0)
+            excess_sw = max(sw_d - sw_max, 0.0)
+            excess_tot = max(tot_d - tot_max, 0.0)
+            if excess_tw > 0.0 or excess_sw > 0.0 or excess_tot > 0.0:
+                role_viols += 1
+                worst_ex = max(excess_tw, excess_sw, excess_tot)
+                kind = "hinge_twist" if (is_hinge and excess_tw > 0.0) else (
+                    "twist" if excess_tw >= max(excess_sw, excess_tot) else (
+                        "swing" if excess_sw >= excess_tot else "total"
+                    )
+                )
+                violations.append({
+                    "frame": int(fi), "role": role, "kind": kind,
+                    "excess_deg": round(worst_ex, 1),
+                    "twist_deg": round(tw_d, 1), "swing_deg": round(sw_d, 1), "total_deg": round(tot_d, 1),
+                })
+
+        per_role[role] = {
+            "violations": role_viols,
+            "max_abs_twist_deg": round(max_tw, 1),
+            "max_swing_deg": round(max_sw, 1),
+            "max_total_deg": round(max_tot, 1),
+            "bounds": {
+                "twist": [round(tw_min, 1), round(tw_max, 1)],
+                "swing": round(sw_max, 1),
+                "total": round(tot_max, 1),
+                "hinge": is_hinge,
+            },
+        }
+
+    violations.sort(key=lambda v: -v["excess_deg"])
+    return {
+        "passed": len(violations) == 0,
+        "total_violations": len(violations),
+        "worst_excess_deg": violations[0]["excess_deg"] if violations else 0.0,
+        "worst_frames": violations[:8],
+        "per_role": per_role,
+    }
+
+
+def _smooth_track_q(q_arr, sigma=1.2):
+    """Tangent-space Gaussian smoothing of a (T, 4) quaternion track."""
+    T = len(q_arr)
+    if T < 3 or sigma <= 0.0:
+        return q_arr
+    # Unroll first
+    qs = np.asarray(q_arr, dtype=np.float64).copy()
+    for t in range(1, T):
+        if float(np.dot(qs[t], qs[t - 1])) < 0.0:
+            qs[t] = -qs[t]
+    rad = max(1, int(round(2.5 * sigma)))
+    kx = np.arange(-rad, rad + 1, dtype=np.float64)
+    kern = np.exp(-0.5 * (kx / sigma) ** 2)
+    kern /= np.sum(kern)
+    out = qs.copy()
+    for t in range(T):
+        q0_inv = mx.q_conj(qs[t])
+        acc = np.zeros(3, dtype=np.float64)
+        for k_i, w in enumerate(kern):
+            idx = int(np.clip(t + k_i - rad, 0, T - 1))
+            acc += w * mx.q_log(mx.q_mul(q0_inv, qs[idx]))
+        q_new = mx.q_mul(qs[t], mx.q_exp(acc))
+        out[t] = q_new / max(np.linalg.norm(q_new), 1e-12)
+    return out
+
+
+def repair_clip_recursive(clip, sk, prior=None, max_passes=6, margin_deg=3.0, smooth_sigma=1.0):
+    """Layer 2 Recursive Self-Repair Loop: Grade -> Redistribute & Clamp -> Smooth -> Re-Grade.
+
+    Modifies `clip` in-place and returns a structured convergence report.
+    """
+    from . import reference
+    if prior is None:
+        prior = load_prior()
+    prior_roles = prior.get("roles", {})
+    roles_map = reference.roles(sk)
+    axes = _bone_axes(sk)
+    T = len(clip.times)
+
+    before = grade_clip(clip, sk, prior=prior, margin_deg=5.0)
+    history = [{"pass": 0, "violations": before["total_violations"], "worst_excess_deg": before["worst_excess_deg"]}]
+
+    if before["passed"]:
+        return {"before": before, "after": before, "passes_run": 0, "history": history, "passed": True}
+
+    # Ensure shoulder/elbow/hand tracks exist if we redistribute twist upstream
+    for sd in ("l", "r"):
+        for rname in (f"{sd}_shoulder", f"{sd}_elbow", f"{sd}_hand"):
+            bi = roles_map.get(rname)
+            if bi is not None and bi in clip.tracks and "r" not in clip.tracks[bi]:
+                clip.tracks[bi]["r"] = np.broadcast_to(np.asarray(sk.rest_q[bi], float), (T, 4)).copy()
+
+    passes_run = 0
+    for p_idx in range(1, max_passes + 1):
+        passes_run = p_idx
+        touched_bones = set()
+
+        # Step A & B: Arm chain twist redistribution (hand & elbow illegal twist -> shoulder roll)
+        for sd in ("l", "r"):
+            sh = roles_map.get(f"{sd}_shoulder")
+            el = roles_map.get(f"{sd}_elbow")
+            ha = roles_map.get(f"{sd}_hand")
+            extra_sh_twist = np.zeros(T, dtype=np.float64)
+
+            # 1. Strip ALL illegal axial twist from 1-DOF elbow hinge
+            if el is not None and el in clip.tracks and "r" in clip.tracks[el]:
+                q_rest_el = np.asarray(sk.rest_q[el], float)
+                q_rest_el_inv = mx.q_conj(q_rest_el)
+                ax_el = axes[el]
+                _, _, sw_max_el, _, _ = _role_bounds(f"{sd}_elbow", prior_roles, margin_deg=margin_deg)
+                sw_max_rad = np.deg2rad(sw_max_el)
+                for fi in range(T):
+                    dq = mx.q_mul(q_rest_el_inv, clip.tracks[el]["r"][fi])
+                    qs, _, tw_r, sw_r = swing_twist_decompose(dq, ax_el)
+                    if abs(tw_r) > np.deg2rad(1.0) or sw_r > sw_max_rad:
+                        extra_sh_twist[fi] += tw_r
+                        if sw_r > sw_max_rad:
+                            sw_v = mx.q_log(qs)
+                            qs = mx.q_exp(sw_v * (sw_max_rad / max(sw_r, 1e-9)))
+                        clip.tracks[el]["r"][fi] = mx.q_mul(q_rest_el, qs)
+                        touched_bones.add(el)
+
+            # 2. Clamp hand/wrist twist + swing + total to anatomical manifold, redistributing excess twist
+            if ha is not None and ha in clip.tracks and "r" in clip.tracks[ha]:
+                q_rest_ha = np.asarray(sk.rest_q[ha], float)
+                q_rest_ha_inv = mx.q_conj(q_rest_ha)
+                ax_ha = axes[ha]
+                tw_min_d, tw_max_d, sw_max_d, tot_max_d, _ = _role_bounds(f"{sd}_hand", prior_roles, margin_deg=0.0)
+                tw_min_r, tw_max_r = np.deg2rad(tw_min_d), np.deg2rad(tw_max_d)
+                sw_max_r, tot_max_r = np.deg2rad(sw_max_d), np.deg2rad(tot_max_d)
+                for fi in range(T):
+                    dq = mx.q_mul(q_rest_ha_inv, clip.tracks[ha]["r"][fi])
+                    qs, _, tw_r, sw_r = swing_twist_decompose(dq, ax_ha)
+                    tot_r = float(np.linalg.norm(mx.q_log(dq)))
+                    if tw_r < tw_min_r or tw_r > tw_max_r or sw_r > sw_max_r or tot_r > tot_max_r:
+                        tw_clamped = float(np.clip(tw_r, tw_min_r, tw_max_r))
+                        extra_sh_twist[fi] += (tw_r - tw_clamped) * 0.65
+                        if sw_r > sw_max_r:
+                            sw_v = mx.q_log(qs)
+                            qs = mx.q_exp(sw_v * (sw_max_r / max(sw_r, 1e-9)))
+                        qt_new = mx.q_axis_angle(ax_ha, tw_clamped)
+                        dq_new = mx.q_mul(qs, qt_new)
+                        tot_new = float(np.linalg.norm(mx.q_log(dq_new)))
+                        if tot_new > tot_max_r:
+                            dq_new = mx.q_exp(mx.q_log(dq_new) * (tot_max_r / max(tot_new, 1e-9)))
+                        clip.tracks[ha]["r"][fi] = mx.q_mul(q_rest_ha, dq_new)
+                        touched_bones.add(ha)
+
+            # 3. Absorb redistributed twist into shoulder humeral roll (clamped to shoulder ROM)
+            if sh is not None and sh in clip.tracks and "r" in clip.tracks[sh] and np.any(np.abs(extra_sh_twist) > 1e-4):
+                q_rest_sh = np.asarray(sk.rest_q[sh], float)
+                q_rest_sh_inv = mx.q_conj(q_rest_sh)
+                ax_sh = axes[sh]
+                tw_min_d, tw_max_d, sw_max_d, tot_max_d, _ = _role_bounds(f"{sd}_shoulder", prior_roles, margin_deg=margin_deg)
+                tw_min_r, tw_max_r = np.deg2rad(tw_min_d), np.deg2rad(tw_max_d)
+                for fi in range(T):
+                    if abs(extra_sh_twist[fi]) < 1e-4:
+                        continue
+                    dq = mx.q_mul(q_rest_sh_inv, clip.tracks[sh]["r"][fi])
+                    qs, _, tw_r, _ = swing_twist_decompose(dq, ax_sh)
+                    tw_new = float(np.clip(tw_r + extra_sh_twist[fi], tw_min_r, tw_max_r))
+                    clip.tracks[sh]["r"][fi] = mx.q_mul(q_rest_sh, mx.q_mul(qs, mx.q_axis_angle(ax_sh, tw_new)))
+                    touched_bones.add(sh)
+
+        # Step C: General manifold clamp on all remaining roles (knees, spine, shoulders, feet, etc.)
+        for role, bi in roles_map.items():
+            if role not in prior_roles or bi not in clip.tracks or "r" not in clip.tracks[bi]:
+                continue
+            q_rest = np.asarray(sk.rest_q[bi], float)
+            q_rest_inv = mx.q_conj(q_rest)
+            ax = axes[bi]
+            tw_min_d, tw_max_d, sw_max_d, tot_max_d, is_hinge = _role_bounds(role, prior_roles, margin_deg=0.0)
+            tw_min_r, tw_max_r = np.deg2rad(tw_min_d), np.deg2rad(tw_max_d)
+            sw_max_r, tot_max_r = np.deg2rad(sw_max_d), np.deg2rad(tot_max_d)
+            for fi in range(T):
+                dq = mx.q_mul(q_rest_inv, clip.tracks[bi]["r"][fi])
+                qs, _, tw_r, sw_r = swing_twist_decompose(dq, ax)
+                tot_r = float(np.linalg.norm(mx.q_log(dq)))
+                if tw_r < tw_min_r or tw_r > tw_max_r or sw_r > sw_max_r or tot_r > tot_max_r:
+                    tw_new = 0.0 if is_hinge else float(np.clip(tw_r, tw_min_r, tw_max_r))
+                    if sw_r > sw_max_r:
+                        qs = mx.q_exp(mx.q_log(qs) * (sw_max_r / max(sw_r, 1e-9)))
+                    dq_new = mx.q_mul(qs, mx.q_axis_angle(ax, tw_new))
+                    tot_new = float(np.linalg.norm(mx.q_log(dq_new)))
+                    if tot_new > tot_max_r:
+                        dq_new = mx.q_exp(mx.q_log(dq_new) * (tot_max_r / max(tot_new, 1e-9)))
+                    clip.tracks[bi]["r"][fi] = mx.q_mul(q_rest, dq_new)
+                    touched_bones.add(bi)
+
+        # Step D: Temporal smoothing on repaired channels (lighter on later passes so bounds hold)
+        if smooth_sigma > 0.0 and p_idx < max_passes:
+            sig = smooth_sigma * (0.65 ** (p_idx - 1))
+            for bi in touched_bones:
+                clip.tracks[bi]["r"] = _smooth_track_q(clip.tracks[bi]["r"], sigma=sig)
+
+        cur = grade_clip(clip, sk, prior=prior, margin_deg=5.0)
+        history.append({"pass": p_idx, "violations": cur["total_violations"], "worst_excess_deg": cur["worst_excess_deg"]})
+        if cur["passed"]:
+            break
+
+    after = grade_clip(clip, sk, prior=prior, margin_deg=5.0)
+    return {
+        "before": before,
+        "after": after,
+        "passes_run": passes_run,
+        "history": history,
+        "passed": after["passed"],
+    }

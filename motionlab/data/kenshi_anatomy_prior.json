@@ -1,0 +1,178 @@
+{
+  "format": "pza_kenshi_anatomy_prior_v1",
+  "source_clips": 340,
+  "source_keyframes": 288838,
+  "roles": {
+    "spine": {
+      "count": 15202,
+      "twist_p01_deg": -15.9,
+      "twist_p99_deg": 17.4,
+      "twist_abs_p99_deg": 20.4,
+      "swing_p99_deg": 48.3,
+      "total_p99_deg": 48.6,
+      "hinge_dominance": 0.915
+    },
+    "spine1": {
+      "count": 15202,
+      "twist_p01_deg": -28.4,
+      "twist_p99_deg": 17.4,
+      "twist_abs_p99_deg": 29.9,
+      "swing_p99_deg": 54.6,
+      "total_p99_deg": 54.7,
+      "hinge_dominance": 0.95
+    },
+    "chest": {
+      "count": 15202,
+      "twist_p01_deg": -11.3,
+      "twist_p99_deg": 17.0,
+      "twist_abs_p99_deg": 20.5,
+      "swing_p99_deg": 38.4,
+      "total_p99_deg": 40.2,
+      "hinge_dominance": 0.886
+    },
+    "neck": {
+      "count": 15202,
+      "twist_p01_deg": -35.6,
+      "twist_p99_deg": 21.7,
+      "twist_abs_p99_deg": 37.3,
+      "swing_p99_deg": 45.6,
+      "total_p99_deg": 47.2,
+      "hinge_dominance": 0.827
+    },
+    "head": {
+      "count": 15202,
+      "twist_p01_deg": -59.0,
+      "twist_p99_deg": 53.1,
+      "twist_abs_p99_deg": 64.8,
+      "swing_p99_deg": 44.4,
+      "total_p99_deg": 69.0,
+      "hinge_dominance": 0.766
+    },
+    "l_clavicle": {
+      "count": 15202,
+      "twist_p01_deg": -11.1,
+      "twist_p99_deg": 4.1,
+      "twist_abs_p99_deg": 11.1,
+      "swing_p99_deg": 48.9,
+      "total_p99_deg": 49.0,
+      "hinge_dominance": 0.825
+    },
+    "r_clavicle": {
+      "count": 15202,
+      "twist_p01_deg": -6.0,
+      "twist_p99_deg": 7.1,
+      "twist_abs_p99_deg": 7.2,
+      "swing_p99_deg": 58.1,
+      "total_p99_deg": 58.2,
+      "hinge_dominance": 0.749
+    },
+    "l_shoulder": {
+      "count": 15202,
+      "twist_p01_deg": -107.9,
+      "twist_p99_deg": 79.6,
+      "twist_abs_p99_deg": 110.1,
+      "swing_p99_deg": 136.2,
+      "total_p99_deg": 149.6,
+      "hinge_dominance": 0.753
+    },
+    "r_shoulder": {
+      "count": 15202,
+      "twist_p01_deg": -66.9,
+      "twist_p99_deg": 108.8,
+      "twist_abs_p99_deg": 110.4,
+      "swing_p99_deg": 136.6,
+      "total_p99_deg": 147.8,
+      "hinge_dominance": 0.746
+    },
+    "l_elbow": {
+      "count": 15202,
+      "twist_p01_deg": -0.0,
+      "twist_p99_deg": 0.0,
+      "twist_abs_p99_deg": 0.0,
+      "swing_p99_deg": 133.8,
+      "total_p99_deg": 133.8,
+      "hinge_dominance": 1.0
+    },
+    "r_elbow": {
+      "count": 15202,
+      "twist_p01_deg": -0.0,
+      "twist_p99_deg": 0.0,
+      "twist_abs_p99_deg": 0.0,
+      "swing_p99_deg": 133.6,
+      "total_p99_deg": 133.6,
+      "hinge_dominance": 1.0
+    },
+    "l_hand": {
+      "count": 15202,
+      "twist_p01_deg": -63.8,
+      "twist_p99_deg": 64.2,
+      "twist_abs_p99_deg": 72.0,
+      "swing_p99_deg": 117.8,
+      "total_p99_deg": 119.2,
+      "hinge_dominance": 0.578
+    },
+    "r_hand": {
+      "count": 15202,
+      "twist_p01_deg": -65.7,
+      "twist_p99_deg": 55.6,
+      "twist_abs_p99_deg": 68.4,
+      "swing_p99_deg": 106.0,
+      "total_p99_deg": 111.7,
+      "hinge_dominance": 0.646
+    },
+    "l_thigh": {
+      "count": 15202,
+      "twist_p01_deg": -67.6,
+      "twist_p99_deg": 23.2,
+      "twist_abs_p99_deg": 67.6,
+      "swing_p99_deg": 113.1,
+      "total_p99_deg": 119.3,
+      "hinge_dominance": 0.911
+    },
+    "r_thigh": {
+      "count": 15202,
+      "twist_p01_deg": -22.8,
+      "twist_p99_deg": 114.1,
+      "twist_abs_p99_deg": 114.1,
+      "swing_p99_deg": 115.0,
+      "total_p99_deg": 123.2,
+      "hinge_dominance": 0.86
+    },
+    "l_knee": {
+      "count": 15202,
+      "twist_p01_deg": -0.0,
+      "twist_p99_deg": 0.0,
+      "twist_abs_p99_deg": 0.0,
+      "swing_p99_deg": 149.7,
+      "total_p99_deg": 149.7,
+      "hinge_dominance": 1.0
+    },
+    "r_knee": {
+      "count": 15202,
+      "twist_p01_deg": -0.0,
+      "twist_p99_deg": 0.0,
+      "twist_abs_p99_deg": 0.0,
+      "swing_p99_deg": 149.3,
+      "total_p99_deg": 149.3,
+      "hinge_dominance": 1.0
+    },
+    "l_foot": {
+      "count": 15202,
+      "twist_p01_deg": -27.5,
+      "twist_p99_deg": 21.3,
+      "twist_abs_p99_deg": 28.6,
+      "swing_p99_deg": 58.5,
+      "total_p99_deg": 59.4,
+      "hinge_dominance": 0.761
+    },
+    "r_foot": {
+      "count": 15202,
+      "twist_p01_deg": -47.3,
+      "twist_p99_deg": 27.0,
+      "twist_abs_p99_deg": 47.3,
+      "swing_p99_deg": 60.8,
+      "total_p99_deg": 66.5,
+      "hinge_dominance": 0.741
+    }
+  }
+}

@@ -440,7 +440,13 @@ def refine_clip_skinned_clearance(clip, model, clearance_m=0.035, smooth_sigma=1
                 clip.tracks[sh]['r'][fi] = mx.m3_to_q(R_par_sh.T @ R_sh_new_w)
 
                 R_el_new_w = R_el_d @ (R_sh_d @ W[el][:3, :3])
-                clip.tracks[el]['r'][fi] = mx.m3_to_q(R_sh_new_w.T @ R_el_new_w)
+                q_el_loc = mx.m3_to_q(R_sh_new_w.T @ R_el_new_w)
+                # Strip any axial twist from 1-DOF elbow hinge (Kenshi elbows have 0 deg twist)
+                from . import anatomy_critic as _ac
+                fa_ax = mx.norm(sk.rest_t[ha]) if np.linalg.norm(sk.rest_t[ha]) > 1e-4 else np.array([1.0, 0.0, 0.0])
+                dq_el = mx.q_mul(mx.q_conj(sk.rest_q[el]), q_el_loc)
+                qs_el, _, _, _ = _ac.swing_twist_decompose(dq_el, fa_ax)
+                clip.tracks[el]['r'][fi] = mx.q_mul(sk.rest_q[el], qs_el)
 
     # Pass 3: re-measure penetration after refinement
     pen_after = 0
