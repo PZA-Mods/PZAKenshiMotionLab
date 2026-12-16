@@ -350,15 +350,15 @@ def repair_clip_recursive(clip, sk, prior=None, max_passes=6, margin_deg=3.0, sm
     }
 
 
-def frame_quality_indicator(clip, sk, impact_frames=None, pop_rad_s2=45.0,
-                            pos_pop_m_s2=40.0, frozen_eps=1e-4):
+def frame_quality_indicator(clip, sk, impact_frames=None, pop_rad=0.35,
+                            pos_pop_m=0.18, frozen_eps=1e-4):
     """StableMotion-inspired per-frame quality indicator (pure numpy, no ML).
 
-    Detects localized corruption spans without touching crisp impacts/landings:
-      - angular_pop: sudden rotational acceleration spike away from impact_frames
-      - pos_pop: sudden root translation acceleration spike away from impact_frames
+    Detects localized corruption spans without erasing coherent fast spins/rolls or crisp impacts:
+      - angular_pop: discontinuous geodesic midpoint deviation ||log(slerp(q[t-1],q[t+1],0.5)^* q[t])||
+                     (0 on a smooth fast 360-deg roll, huge on a genuine 1-frame snap/pop!)
+      - pos_pop: discontinuous midpoint deviation ||p[t] - 0.5*(p[t-1]+p[t+1])||
       - frozen: interior stuck frames (near-zero motion while neighbours move)
-      - anatomy: frames violating the learned Kenshi anatomy prior
     Returns dict with 'bad_mask' (T,), 'spans' [(i0, i1), ...], and per-category counts.
     """
     ts = np.asarray(clip.times, dtype=np.float64)
@@ -366,10 +366,8 @@ def frame_quality_indicator(clip, sk, impact_frames=None, pop_rad_s2=45.0,
     if T < 4:
         return {"bad_mask": np.zeros(T, dtype=bool), "spans": [], "counts": {}}
     dt = float(np.median(np.diff(ts)))
-    inv_dt2 = 1.0 / max(dt * dt, 1e-9)
 
     protected = set(int(f) for f in (impact_frames or ()))
-    # Protect +/- 1 frame around explicit impact/hit frames
     for f in list(protected):
         protected.add(f - 1)
         protected.add(f + 1)
@@ -378,32 +376,35 @@ def frame_quality_indicator(clip, sk, impact_frames=None, pop_rad_s2=45.0,
     pos_pop = np.zeros(T, dtype=bool)
     frozen = np.zeros(T, dtype=bool)
 
-    # 1. Per-bone angular velocity & acceleration
+    # 1. Per-bone geodesic midpoint deviation (zero on constant-velocity rolls, spikes on pops)
     frame_motion = np.zeros(T - 1, dtype=np.float64)
     for bi, tr in clip.tracks.items():
         if "r" in tr and len(tr["r"]) == T:
             qs = tr["r"]
-            w = np.empty((T - 1, 3), dtype=np.float64)
+            w_mag = np.empty(T - 1, dtype=np.float64)
             for t in range(T - 1):
-                w[t] = mx.q_log(mx.q_mul(mx.q_conj(qs[t]), qs[t + 1])) / max(dt, 1e-6)
-            w_mag = np.linalg.norm(w, axis=1)
+                w_mag[t] = float(np.linalg.norm(mx.q_log(mx.q_mul(mx.q_conj(qs[t]), qs[t + 1])))) / max(dt, 1e-6)
             frame_motion = np.maximum(frame_motion, w_mag)
-            acc = np.linalg.norm(np.diff(w, axis=0), axis=1) / max(dt, 1e-6)
-            med = float(np.median(acc))
-            mad = float(np.median(np.abs(acc - med))) + 1e-6
-            thr = max(float(pop_rad_s2), med + 5.0 * 1.4826 * mad)
+
+            mid_dev = np.zeros(T - 2, dtype=np.float64)
             for t in range(1, T - 1):
-                if t not in protected and acc[t - 1] > thr:
+                q_mid = mx.q_slerp(qs[t - 1], qs[t + 1], 0.5)
+                mid_dev[t - 1] = float(np.linalg.norm(mx.q_log(mx.q_mul(mx.q_conj(q_mid), qs[t]))))
+            med = float(np.median(mid_dev))
+            mad = float(np.median(np.abs(mid_dev - med))) + 1e-6
+            thr = max(float(pop_rad), med + 6.0 * 1.4826 * mad)
+            for t in range(1, T - 1):
+                if t not in protected and mid_dev[t - 1] > thr:
                     ang_pop[t] = True
 
         if "t" in tr and len(tr["t"]) == T:
             p = tr["t"]
-            p_acc = np.linalg.norm((p[2:] - 2.0 * p[1:-1] + p[:-2]) * inv_dt2, axis=1)
-            med_p = float(np.median(p_acc))
-            mad_p = float(np.median(np.abs(p_acc - med_p))) + 1e-6
-            thr_p = max(float(pos_pop_m_s2), med_p + 5.0 * 1.4826 * mad_p)
+            p_dev = np.linalg.norm(p[1:-1] - 0.5 * (p[:-2] + p[2:]), axis=1)
+            med_p = float(np.median(p_dev))
+            mad_p = float(np.median(np.abs(p_dev - med_p))) + 1e-6
+            thr_p = max(float(pos_pop_m), med_p + 6.0 * 1.4826 * mad_p)
             for t in range(1, T - 1):
-                if t not in protected and p_acc[t - 1] > thr_p:
+                if t not in protected and p_dev[t - 1] > thr_p:
                     pos_pop[t] = True
 
     # 2. Frozen interior frames (stuck mid-action while clip is moving)
@@ -411,13 +412,11 @@ def frame_quality_indicator(clip, sk, impact_frames=None, pop_rad_s2=45.0,
     if active_clip:
         for t in range(1, T - 1):
             if t not in protected and frame_motion[t - 1] < frozen_eps and frame_motion[t] < frozen_eps:
-                # Confirm neighbors outside [t-1..t+1] are moving
                 lo = max(0, t - 3); hi = min(T - 2, t + 2)
                 if float(np.max(frame_motion[lo:hi + 1])) > 0.35:
                     frozen[t] = True
 
     bad_mask = ang_pop | pos_pop | frozen
-    # Group into contiguous [i0, i1) spans
     spans = []
     t = 0
     while t < T:
@@ -441,9 +440,9 @@ def frame_quality_indicator(clip, sk, impact_frames=None, pop_rad_s2=45.0,
     }
 
 
-def repair_masked_spans(clip, sk, impact_frames=None, max_span_ratio=0.45):
-    """StableMotion-inspired localized span repair: ONLY inpaint flagged bad spans via
-    minimum-jerk / SLERP between clean anchor frames, leaving all good frames 100% untouched.
+def repair_masked_spans(clip, sk, impact_frames=None, max_span_frames=3):
+    """StableMotion-inspired localized span repair: ONLY inpaint short flagged bad spans (<= max_span_frames)
+    via SLERP/lerp between clean anchor frames, leaving fast rolls and all good frames 100% untouched.
 
     Returns report dict with spans repaired and before/after quality indicator counts.
     """
@@ -453,8 +452,7 @@ def repair_masked_spans(clip, sk, impact_frames=None, max_span_ratio=0.45):
     repaired_spans = []
 
     for i0, i1 in spans:
-        # Need clean boundary frames on both sides and span shouldn't cover > max_span_ratio of clip
-        if i0 <= 0 or i1 >= T or (i1 - i0) > max(1, int(T * max_span_ratio)):
+        if i0 <= 0 or i1 >= T or (i1 - i0) > int(max_span_frames):
             continue
         ia = i0 - 1
         ib = i1
