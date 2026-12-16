@@ -126,6 +126,9 @@ def cmd_synthesize(a):
         tel['skinned_clearance'] = skinned_retarget.refine_clip_skinned_clearance(
             clip, m, clearance_m=a.clearance_m
         )
+    if a.footskate:
+        from . import footskate
+        tel['footskate'] = footskate.cleanup_footskate(clip, m.skeleton)
     if not a.no_anatomy_repair:
         from . import anatomy_critic
         tel['anatomy'] = anatomy_critic.repair_clip_recursive(clip, m.skeleton)
@@ -194,6 +197,9 @@ def cmd_refine(a):
         report['skinned_clearance'] = skinned_retarget.refine_clip_skinned_clearance(
             clip, m, clearance_m=a.clearance_m
         )
+    if a.footskate:
+        from . import footskate
+        report['footskate'] = footskate.cleanup_footskate(clip, m.skeleton)
     if a.anatomy_repair:
         from . import anatomy_critic
         report['anatomy'] = anatomy_critic.repair_clip_recursive(clip, m.skeleton)
@@ -372,15 +378,19 @@ def main(argv=None):
                     help='apply geometry-aware skinned torso/head clearance IK (fixes bulky Shek / slider arm clipping)')
     sy.add_argument('--clearance-m', type=float, default=0.035, dest='clearance_m',
                     help='surface clearance margin in metres for --skinned-clearance (default 0.035)')
+    sy.add_argument('--footskate', action='store_true',
+                    help='apply Kovar et al. (2002) 5-phase analytical footskate cleanup')
     sy.add_argument('--no-anatomy-repair', action='store_true', dest='no_anatomy_repair',
                     help='disable automatic Layer 2 recursive anatomy critic & wrist/elbow repair')
 
-    rf = sub.add_parser('refine', help='apply AMOR airborne, Skinned Retargeting clearance, and/or Anatomy Repair to a rigged .glb clip')
+    rf = sub.add_parser('refine', help='apply AMOR airborne, Skinned Retargeting clearance, Kovar footskate, and/or Anatomy Repair to a rigged .glb clip')
     rf.add_argument('model'); rf.add_argument('-o', '--out', required=True)
     rf.add_argument('--clip'); rf.add_argument('--fps', type=int, default=30)
     rf.add_argument('--amor', metavar='START:END', help='airborne window START:END seconds (or "auto")')
     rf.add_argument('--skinned-clearance', action='store_true', dest='skinned_clearance')
     rf.add_argument('--clearance-m', type=float, default=0.035, dest='clearance_m')
+    rf.add_argument('--footskate', action='store_true',
+                    help='apply Kovar et al. (2002) 5-phase analytical footskate cleanup')
     rf.add_argument('--anatomy-repair', action='store_true', dest='anatomy_repair',
                     help='run Layer 2 recursive anatomy critic & wrist/elbow repair')
     rf.add_argument('--report', help='report JSON path'); rf.add_argument('--gif')
