@@ -34,6 +34,20 @@ def _hint(a, b, c):
     return v / n if n > 1e-4 else None
 
 
+def _ortho_rot(M):
+    """Extract orthonormal 3x3 rotation matrix from a 4x4 transform."""
+    R = np.asarray(M[:3, :3], dtype=float)
+    n = np.linalg.norm(R, axis=0)
+    n = np.where(n > 1e-9, n, 1.0)
+    R = R / n
+    U, _, Vt = np.linalg.svd(R)
+    Q = U @ Vt
+    if np.linalg.det(Q) < 0:
+        U[:, -1] *= -1
+        Q = U @ Vt
+    return Q
+
+
 def extract(path, fps=30):
     """Body curves of a reference clip, sampled at fps. Facing is turned to +Z, distances are relative to its
     standing pelvis height (H) or arm length."""
@@ -51,6 +65,7 @@ def extract(path, fps=30):
     fwd = mx.norm(np.cross(P(Wr, 'l_thigh') - P(Wr, 'r_thigh'), UP)); yaw = np.arctan2(fwd[0], fwd[2])
     Ay = mx.q_to_m3(mx.q_axis_angle(UP, -yaw))
     al = lambda v: Ay @ v
+    Rw = lambda W, r: Ay @ _ortho_rot(W[R[r]])
     ground = min(P(Wr, 'l_toe')[1], P(Wr, 'r_toe')[1], P(Wr, 'l_foot')[1], P(Wr, 'r_foot')[1])
     H = float(P(Wr, 'hips')[1] - ground)
     reach = {s: float(np.linalg.norm(P(Wr, s + '_elbow') - P(Wr, s + '_shoulder')) +
@@ -59,18 +74,28 @@ def extract(path, fps=30):
         g = {r: al(P(W, r)) for r in R}
         pel = _frame(g['l_thigh'] - g['r_thigh'], g['spine'] - g['hips'])
         chest = _frame(g['l_shoulder'] - g['r_shoulder'], g['neck'] - g['chest'])
-        head = _frame(chest[:, 0], (g['head_top'] if 'head_top' in g else g['head'] + chest[:, 1]) - g['head'])
+        head = Rw(W, 'head')
         feet = {s: _frame(pel[:, 0], g[s + '_toe'] - g[s + '_foot']) for s in 'lr'}
-        return g, pel, chest, head, feet
-    g0, pel0, chest0, head0, feet0 = frames(Wr)
+        arms = {}
+        for s in 'lr':
+            arms[s] = {
+                'clav': Rw(W, s + '_clavicle') if (s + '_clavicle') in R else chest,
+                'upper': Rw(W, s + '_shoulder'),
+                'fore': Rw(W, s + '_elbow'),
+                'hand': Rw(W, s + '_hand'),
+            }
+        return g, pel, chest, head, feet, arms
+    g0, pel0, chest0, head0, feet0, arms0 = frames(Wr)
     W0 = sk.world(sample_read_clip(sk, clip, 0.0)); o = al(P(W0, 'hips')); o[1] = 0.0
     ts = np.arange(0.0, length + 1e-9, 1.0 / fps)
     cur = {k: [] for k in ('pelvis', 'q_pel', 'q_chest', 'q_head')}
     for s in 'lr':
-        for k in ('foot', 'q_foot', 'knee', 'hand', 'elbow', 'hand_y'): cur[s + '_' + k] = []
+        for k in ('foot', 'q_foot', 'knee', 'hand', 'elbow', 'hand_y',
+                  'q_clav', 'q_upper', 'q_fore', 'q_hand'):
+            cur[s + '_' + k] = []
     for t in ts:
         W = sk.world(sample_read_clip(sk, clip, float(t)))
-        g, pel, chest, head, feet = frames(W)
+        g, pel, chest, head, feet, arms = frames(W)
         p = g['hips'] - o; p[1] = g['hips'][1] - ground
         cur['pelvis'].append(p / H)
         cur['q_pel'].append(_q(pel @ pel0.T)); cur['q_chest'].append(_q(chest @ chest0.T)); cur['q_head'].append(_q(head @ head0.T))
@@ -82,9 +107,21 @@ def extract(path, fps=30):
             cur[s + '_hand'].append((g[s + '_hand'] - g[s + '_shoulder']) / reach[s])
             cur[s + '_hand_y'].append((g[s + '_hand'][1] - ground) / H)
             cur[s + '_elbow'].append(_hint(g[s + '_shoulder'], g[s + '_elbow'], g[s + '_hand']))
+            cur[s + '_q_clav'].append(_q(arms[s]['clav'] @ arms0[s]['clav'].T))
+            cur[s + '_q_upper'].append(_q(arms[s]['upper'] @ arms0[s]['upper'].T))
+            cur[s + '_q_fore'].append(_q(arms[s]['fore'] @ arms0[s]['fore'].T))
+            cur[s + '_q_hand'].append(_q(arms[s]['hand'] @ arms0[s]['hand'].T))
+    arm_rest_dir = {
+        s: {
+            'upper': mx.norm(g0[s + '_elbow'] - g0[s + '_shoulder']),
+            'fore': mx.norm(g0[s + '_hand'] - g0[s + '_elbow']),
+        }
+        for s in 'lr'
+    }
     out = {'t': ts, 'length': float(ts[-1]), 'H': H,
            'ankle': {s: float(g0[s + '_foot'][1] - ground) / H for s in 'lr'},
-           'foot_rest': {s: (g0[s + '_foot'] - g0['hips']) / H for s in 'lr'}}
+           'foot_rest': {s: (g0[s + '_foot'] - g0['hips']) / H for s in 'lr'},
+           'arm_rest_dir': arm_rest_dir}
     for k, v in cur.items():
         if k.endswith('_knee') or k.endswith('_elbow'):         # straight limb: keep the last known bend side
             last = None; vv = []
@@ -97,7 +134,7 @@ def extract(path, fps=30):
         if isinstance(v, np.ndarray) and not np.isfinite(v).all(): raise ValueError('reference has broken numbers in %s' % k)
     if not (np.isfinite(H) and H > 1e-3): raise ValueError('reference standing height %r is not usable' % H)
     # quaternion sign continuity (so interpolation never takes the long way round)
-    for k in [k for k in out if k.startswith('q_') or k.endswith('_q_foot')]:
+    for k in [k for k in out if k.startswith('q_') or '_q_' in k]:
         q = out[k]
         for i in range(1, len(q)):
             if np.dot(q[i], q[i - 1]) < 0: q[i] = -q[i]
@@ -109,7 +146,7 @@ def _at(cur, key, t):
     if t <= ts[0]: return v[0]
     if t >= ts[-1]: return v[-1]
     k = int(np.searchsorted(ts, t) - 1); u = (t - ts[k]) / (ts[k + 1] - ts[k])
-    if key.startswith('q_') or key.endswith('_q_foot'): return mx.q_slerp(v[k], v[k + 1], u)
+    if key.startswith('q_') or '_q_' in key: return mx.q_slerp(v[k], v[k + 1], u)
     return v[k] * (1 - u) + v[k + 1] * u
 
 
@@ -126,13 +163,32 @@ def curve_clip(drv, cur, name, note='retargeted from a reference clip'):
     side = lambda e: e['side'].lower()
     ankle = {e['name']: float(drv.rest_tip[e['name']][1]) for e, c in drv.legs}
 
+    # Precompute rest-pose arm alignment offsets (handles T-pose vs A-pose references cleanly)
+    use_arm_rot = ('l_q_upper' in cur and 'r_q_upper' in cur and 'arm_rest_dir' in cur)
+    arm_offsets = {}
+    if use_arm_rot:
+        for e, ch in drv.arms:
+            s = side(e)
+            if len(ch) >= 2 and s in cur['arm_rest_dir']:
+                p_sh = r.Wrest[ch[0]][:3, 3]
+                p_el = r.Wrest[ch[1]][:3, 3]
+                ha_b = r.b(e['hand']) if e.get('hand') in r.idx else -1
+                p_ha = r.Wrest[ha_b][:3, 3] if ha_b >= 0 else (p_el + r.Wrest[ch[1]][:3, :3] @ (r.dir_local[ch[1]] * r.length[ch[1]]))
+                tgt_u = mx.norm(p_el - p_sh)
+                tgt_f = mx.norm(p_ha - p_el)
+                ref_u = cur['arm_rest_dir'][s]['upper']
+                ref_f = cur['arm_rest_dir'][s]['fore']
+                q_off_u = mx.q_between(tgt_u, ref_u)
+                q_off_f = mx.q_between(mx.q_rotate(q_off_u, tgt_f), ref_f)
+                arm_offsets[e['side']] = (q_off_u, mx.norm(mx.q_mul(q_off_f, q_off_u)))
+
     def fn(t, T):
         p = _at(cur, 'pelvis', t)
         qp = _at(cur, 'q_pel', t); qc = _at(cur, 'q_chest', t); qh = _at(cur, 'q_head', t)
         sp = {'root_offset': (p[0] * Hu, g0 + p[1] * Hu - P0[1], p[2] * Hu), 'root_rot': qp,
               'body_rot': mx.norm(mx.q_mul(mx.q_conj(qp), qc)), 'head_rot': mx.norm(mx.q_mul(mx.q_conj(qc), qh)),
               'knee_floor': 0.035 * Hu, 'body_floor': 0.03 * Hu, 'feet': {'_stance': set()},
-              'leg_bend': {}, 'foot_delta': {}, 'hands_rel': {}, 'arm_bend': {}, 'hand_floor': 0.03 * Hu}
+              'leg_bend': {}, 'foot_delta': {}, 'hand_floor': 0.03 * Hu}
         for e, c in drv.legs:
             s = side(e); f = _at(cur, s + '_foot', t)
             # our own foot spacing at rest, plus the reference foot's movement away from ITS rest place
@@ -142,9 +198,26 @@ def curve_clip(drv, cur, name, note='retargeted from a reference clip'):
                                               P0[2] + ours[2] + (f[2] - ref[2]) * Hu])
             sp['leg_bend'][e['name']] = _at(cur, s + '_knee', t)
             sp['foot_delta'][e['name']] = _at(cur, s + '_q_foot', t)
-        for e, c in drv.arms:
-            s = side(e)
-            sp['hands_rel'][e['side']] = _at(cur, s + '_hand', t)
-            sp['arm_bend'][e['side']] = _at(cur, s + '_elbow', t)
+        if use_arm_rot:
+            ar = {}
+            for e, c in drv.arms:
+                s = side(e); sd = e['side']
+                q_off_u, q_off_fu = arm_offsets.get(sd, (mx.q_identity(), mx.q_identity()))
+                d_clav = _at(cur, s + '_q_clav', t)
+                d_upper = mx.norm(mx.q_mul(_at(cur, s + '_q_upper', t), q_off_u))
+                d_fore = mx.norm(mx.q_mul(_at(cur, s + '_q_fore', t), q_off_fu))
+                d_hand = mx.norm(mx.q_mul(_at(cur, s + '_q_hand', t), q_off_fu))
+                ar[sd + '_clav'] = mx.norm(mx.q_mul(mx.q_conj(qc), d_clav))
+                ar[sd + '_upper'] = mx.norm(mx.q_mul(mx.q_conj(d_clav), d_upper))
+                ar[sd + '_fore'] = mx.norm(mx.q_mul(mx.q_conj(d_upper), d_fore))
+                ar[sd + '_hand'] = mx.norm(mx.q_mul(mx.q_conj(d_fore), d_hand))
+            sp['arm_rel'] = ar
+        else:
+            sp['hands_rel'] = {}
+            sp['arm_bend'] = {}
+            for e, c in drv.arms:
+                s = side(e)
+                sp['hands_rel'][e['side']] = _at(cur, s + '_hand', t)
+                sp['arm_bend'][e['side']] = _at(cur, s + '_elbow', t)
         return sp
     return ClipDef(name, cur['length'], fn, False, 0.0, note)

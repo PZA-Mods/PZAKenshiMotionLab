@@ -333,36 +333,48 @@ def refine_clip_skinned_clearance(clip, model, clearance_m=0.035, smooth_sigma=1
             W[bi] = M if p < 0 else (W[p] @ M)
         return W
 
+    def _spine_axis(W):
+        """Unit vector along the character's current deformed spine (handles crouches, rolls & flips)."""
+        hi = roles_map.get('hips')
+        ch = roles_map.get('chest', roles_map.get('spine'))
+        if hi is not None and ch is not None:
+            v = W[ch][:3, 3] - W[hi][:3, 3]
+            n = float(np.linalg.norm(v))
+            if n > 1e-4:
+                return v / n
+        return np.array([0.0, 1.0, 0.0], dtype=np.float64)
+
     def _measure_penetration(W, pt, sh_pos=None):
-        """Signed penetration depth > 0 if pt is inside any torso/head bone cylinder envelope."""
+        """Signed penetration depth > 0 if pt is inside any torso/head bone cylinder envelope
+        oriented along the character's deformed spine axis (so flips & crouches work cleanly)."""
         max_pen = 0.0
         best_push = np.zeros(3)
+        sp_ax = _spine_axis(W)
         for role in BODY_ANCHOR_ROLES:
             if role not in roles_map:
                 continue
             bi = roles_map[role]
             center = W[bi][:3, 3]
-            dy = abs(float(pt[1] - center[1]))
-            if dy > 0.14 * anchor_data['height']:
+            rel = pt - center
+            axial = float(np.dot(rel, sp_ax))
+            if abs(axial) > 0.14 * anchor_data['height']:
                 continue
             rad = anchor_data['body_radii'].get(role, 0.12) + float(clearance_m)
-            rel = pt - center
-            rel_xz = np.array([rel[0], 0.0, rel[2]])
-            dist_xz = float(np.linalg.norm(rel_xz))
-            if dist_xz < rad:
-                pen = rad - dist_xz
+            rel_rad = rel - axial * sp_ax
+            dist_rad = float(np.linalg.norm(rel_rad))
+            if dist_rad < rad:
+                pen = rad - dist_rad
                 if pen > max_pen:
                     max_pen = pen
-                    # If pt crossed near/past the spine centerline relative to shoulder,
-                    # wrap around the front (+Z) + shoulder side instead of tunneling through torso
-                    sh_dir = (sh_pos - center) if sh_pos is not None else np.array([0.0, 0.0, 1.0])
-                    sh_dir = np.array([sh_dir[0], 0.0, sh_dir[2]])
-                    if dist_xz < 0.35 * rad or (sh_pos is not None and float(np.dot(rel_xz, sh_dir)) < 0.0):
-                        out_dir = mx.norm(sh_dir + np.array([0.0, 0.0, 0.7]))
-                        best_push = (center + out_dir * (rad + 0.01)) - pt
-                        best_push[1] = 0.0
+                    sh_rad = ((sh_pos - center) - float(np.dot(sh_pos - center, sp_ax)) * sp_ax) if sh_pos is not None else None
+                    if dist_rad < 0.35 * rad or (sh_rad is not None and float(np.dot(rel_rad, sh_rad)) < 0.0):
+                        if sh_rad is not None and float(np.linalg.norm(sh_rad)) > 1e-5:
+                            out_dir = mx.norm(sh_rad)
+                        else:
+                            out_dir = mx.norm(np.array([0.0, 0.0, 1.0]) - float(sp_ax[2]) * sp_ax)
+                        best_push = (center + axial * sp_ax + out_dir * (rad + 0.01)) - pt
                     else:
-                        out_dir = rel_xz / dist_xz
+                        out_dir = rel_rad / dist_rad
                         best_push = out_dir * (pen + 0.005)
         return max_pen, best_push
 
@@ -426,6 +438,10 @@ def refine_clip_skinned_clearance(clip, model, clearance_m=0.035, smooth_sigma=1
                     push = push_h if pen_h >= pen_e else push_e * 1.4
                 if float(np.linalg.norm(push)) < 1e-4:
                     continue
+                old_pen = max(_measure_penetration(W, p_ha, p_sh)[0], _measure_penetration(W, p_el, p_sh)[0])
+                old_q_sh = clip.tracks[sh]['r'][fi].copy()
+                old_q_el = clip.tracks[el]['r'][fi].copy()
+
                 chest_bi = roles_map.get('chest', roles_map.get('spine', roles_map.get('hips')))
                 torso_c = W[chest_bi][:3, 3] if chest_bi is not None else np.zeros(3)
                 tgt_ha = p_ha + push
@@ -447,6 +463,14 @@ def refine_clip_skinned_clearance(clip, model, clearance_m=0.035, smooth_sigma=1
                 dq_el = mx.q_mul(mx.q_conj(sk.rest_q[el]), q_el_loc)
                 qs_el, _, _, _ = _ac.swing_twist_decompose(dq_el, fa_ax)
                 clip.tracks[el]['r'][fi] = mx.q_mul(sk.rest_q[el], qs_el)
+
+                # Rollback guard: never accept a clearance step that worsens penetration
+                W_chk = _fk(fi)
+                new_pen = max(_measure_penetration(W_chk, W_chk[ha][:3, 3], W_chk[sh][:3, 3])[0],
+                              _measure_penetration(W_chk, W_chk[el][:3, 3], W_chk[sh][:3, 3])[0])
+                if new_pen > old_pen + 1e-4:
+                    clip.tracks[sh]['r'][fi] = old_q_sh
+                    clip.tracks[el]['r'][fi] = old_q_el
 
     # Pass 3: re-measure penetration after refinement
     pen_after = 0
