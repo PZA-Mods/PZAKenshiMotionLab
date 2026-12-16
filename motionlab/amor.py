@@ -673,3 +673,49 @@ def refine_clip_airborne(clip, sk, air_start_s, air_end_s, gravity=(0.0, -9.81, 
     report['air_window_s'] = [round(float(ts[i0]), 3), round(float(ts[i1 - 1]), 3)]
     report['root_bone'] = sk.names[root_i]
     return report
+
+
+def smooth_clip_limbs(clip, sk, passes=2, sigma=1.15):
+    """Apply multi-pass Gaussian log-space quaternion smoothing to non-root bone rotations.
+
+    Pins the first and last frames so idle/gait boundaries stay exact, and leaves root
+    translation/rotation untouched (preserving AMOR ballistic trajectory).
+    """
+    from . import reference
+
+    T = len(clip.times)
+    if T < 5 or passes <= 0 or sigma <= 0.0:
+        return
+    roles_map = reference.roles(sk)
+    t_bones = {bi for bi, tr in clip.tracks.items() if 't' in tr}
+    skip = set(t_bones)
+    if 'hips' in roles_map:
+        skip.add(roles_map['hips'])
+    for i, p in enumerate(sk.parents):
+        if p < 0:
+            skip.add(i)
+
+    rad = max(1, int(np.ceil(2.5 * sigma)))
+    offsets = np.arange(-rad, rad + 1, dtype=np.int64)
+    w = np.exp(-0.5 * (offsets / float(sigma)) ** 2)
+    w /= np.sum(w)
+
+    for bi, tr in clip.tracks.items():
+        if bi in skip or 'r' not in tr:
+            continue
+        qs = unroll_quaternions(np.asarray(tr['r'], dtype=np.float64))
+        for _ in range(int(passes)):
+            out = qs.copy()
+            for t in range(1, T - 1):
+                q0 = qs[t]
+                q0_inv = np.array([-q0[0], -q0[1], -q0[2], q0[3]], dtype=np.float64)
+                acc = np.zeros(3, dtype=np.float64)
+                for off, wi in zip(offsets, w):
+                    idx = int(np.clip(t + off, 0, T - 1))
+                    dq = mx.q_mul(q0_inv, qs[idx])
+                    if dq[3] < 0.0:
+                        dq = -dq
+                    acc += wi * mx.q_log(dq)
+                out[t] = mx.q_norm(mx.q_mul(q0, mx.q_exp(acc)))
+            qs = unroll_quaternions(out)
+        tr['r'] = qs

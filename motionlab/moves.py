@@ -14,7 +14,7 @@ FALL_FRONT = dict(react=0.12, drop=0.65, bounce=0.07, settle=0.9, travel=0.72, k
 GETUP_BACK = dict(prop=1.0, rise=0.95, stand=0.35)        # prop up on hands / sit up, rise to a crouch, stand
 GETUP_FRONT = dict(push=1.0, kneel=0.8, rise=0.9)         # push up to hands and knees, kneel, stand
 
-KEYS = ('th', 'py', 'pz', 'fz', 'fy', 'fw', 'arm', 'fore', 'spine', 'head', 'hw', 'hz', 'hx', 'tk', 'fa', 'fh', 'air')
+KEYS = ('th', 'py', 'pz', 'fz', 'fy', 'fw', 'arm', 'fore', 'spread', 'spine', 'head', 'hw', 'hz', 'hx', 'tk', 'fa', 'fh', 'air')
 
 
 def _lerp_state(a, b, u):
@@ -81,7 +81,7 @@ SIDE_AMP = dict(L=1.0, R=0.9)
 
 
 def state(**kw):
-    s = dict(th=0.0, py=0.0, pz=0.0, fz=0.0, fy=0.0, fw=0.0, arm=0.0, fore=10.0, spine=0.0, head=0.0, hw=0.0, hz=0.0, hx=0.1, tk=0.0, fa=0.0, fh=0.0, air=0.0)
+    s = dict(th=0.0, py=0.0, pz=0.0, fz=0.0, fy=0.0, fw=0.0, arm=0.0, fore=10.0, spread=0.0, spine=0.0, head=0.0, hw=0.0, hz=0.0, hx=0.1, tk=0.0, fa=0.0, fh=0.0, air=0.0)
     s.update(kw); return s
 
 
@@ -125,6 +125,7 @@ def biped_moves(drv):
         sp = {'root_offset': (0.0, s['py'] - P0[1], s['pz']), 'root_rot': turn, 'feet': feet,
               'arm_swing': {sd: a['arm'] * SIDE_AMP.get(sd, 1.0) for sd, a in arms.items()},
               'forearm_bend': {sd: a['fore'] * SIDE_AMP.get(sd, 1.0) for sd, a in arms.items()},
+              'arm_spread': {sd: a['spread'] * SIDE_AMP.get(sd, 1.0) for sd, a in arms.items()},
               'body_rot': mx.q_axis_angle(X, np.radians(sp_['spine'])), 'head_rot': mx.q_axis_angle(X, np.radians(hd['head'])),
               'feet_follow_body': (s['fw'] > 0.5 and s['th'] < 0) or s['tk'] > 0.5,   # on the back / tucked: feet go with the body
               'elbows_out': 0.8 if 45 < s['th'] < 135 else 0.0, 'knee_floor': 0.035 * H0, 'body_floor': 0.03 * H0}
@@ -217,39 +218,39 @@ def biped_moves(drv):
         y_to = 1.04 * H0                               # pelvis at toe-off (legs straight, on the toes)
         td = t0 + T; air_ease = {'py': 'out', 'pz': 'lin', '*': 'smooth'}; fall_ease = {'py': 'fall', 'pz': 'lin', '*': 'smooth'}
         lead = 0.12 * H0 if trav else 0.0              # the feet reach ahead of the body to land
-        return [(0.0, st(), 'lin'),
-                (J['crouch_t'], st(py=J['crouch'] * H0, th=22 if trav else 16, spine=10, arm=45, fore=20, head=-8), 'smooth'),
-                (t0, st(py=y_to, pz=0.12 * trav, th=10 if trav else 3, arm=-150, fore=12, head=0), {'py': 'into', 'pz': 'into', '*': 'smooth'}),
-                (t0 + T / 2, st(py=y_to + rise, pz=0.12 * trav + 0.5 * (0.76 * trav), th=5, air=1.0, tk=0.6, fa=trav,
-                                arm=-120, fore=25, spine=-4), {'fa': 'fall', **air_ease}),
-                (td, st(py=1.0 * H0, pz=0.88 * trav - lead, th=-4 if trav else 0, fa=trav, arm=-70, fore=25), fall_ease),
-                (td + J['dip_after'], st(py=J['dip'] * H0, pz=trav - 0.3 * lead, th=20, spine=12, fa=trav, arm=-40, fore=35, head=-6), {'py': 'carry', 'pz': 'carry', '*': 'out'}),
-                (td + J['up_after'], st(pz=trav, fa=trav), 'smooth'),
-                (td + J['up_after'] + 0.25, st(pz=trav, fa=trav), 'lin')]
+        return [(0.0, st(arm=4, fore=14, spread=4), 'lin'),
+                (J['crouch_t'], st(py=0.72 * H0, th=28 if trav else 22, spine=14, arm=56, fore=26, spread=10, head=-10), 'smooth'),
+                (t0, st(py=y_to, pz=0.12 * trav, th=8 if trav else 4, spine=-2, arm=-88, fore=48, spread=14, head=0), {'py': 'into', 'pz': 'into', '*': 'smooth'}),
+                (t0 + T / 2, st(py=y_to + rise, pz=0.12 * trav + 0.5 * (0.76 * trav), th=6, air=1.0, tk=0.72, fa=trav,
+                                arm=-76, fore=62, spread=18, spine=4, head=-4), {'fa': 'fall', **air_ease}),
+                (td, st(py=1.0 * H0, pz=0.88 * trav - lead, th=4 if trav else 2, fa=trav, arm=-38, fore=42, spread=24, head=-6), fall_ease),
+                (td + J['dip_after'], st(py=0.66 * H0, pz=trav - 0.3 * lead, th=26, spine=14, fa=trav, arm=-28, fore=52, spread=22, head=-8), {'py': 'carry', 'pz': 'carry', '*': 'out'}),
+                (td + J['up_after'], st(pz=trav, fa=trav, arm=4, fore=14, spread=4), 'smooth'),
+                (td + J['up_after'] + 0.25, st(pz=trav, fa=trav, arm=4, fore=14, spread=4), 'lin')]
 
     def jump_down_keys():
         h = LEDGE; drop = h - 0.02 * H0; tf = np.sqrt(2 * drop / G); step = 0.55 * H0; vz = 1.1   # m/s off the edge
         t_leave = 0.75; td = t_leave + tf; ztd = step + vz * tf
-        return [(0.0, st(py=H0 + h, fh=h), 'lin'),
-                (0.45, st(py=H0 + h - 0.07 * H0, pz=0.3 * step, fh=h, th=8, arm=-20, fore=20, head=-12), 'smooth'),
-                (t_leave, st(py=H0 + h - 0.02 * H0, pz=step, fh=0.0, fa=ztd, air=1.0, tk=0.3, th=4, arm=-60, fore=25, head=-15), 'smooth'),
-                (td, st(py=H0, pz=ztd - 0.08 * H0, fa=ztd, th=-2, arm=-90, fore=25, head=-10), {'py': 'fall', 'pz': 'lin', '*': 'smooth'}),
-                (td + 0.27, st(py=0.5 * H0, pz=ztd, fa=ztd, th=28, spine=15, arm=-45, fore=40, head=-5), {'py': 'carry', 'pz': 'carry', '*': 'out'}),
-                (td + 0.77, st(pz=ztd, fa=ztd), 'smooth'),
-                (td + 1.0, st(pz=ztd, fa=ztd), 'lin')]
+        return [(0.0, st(py=H0 + h, fh=h, arm=4, fore=14, spread=4), 'lin'),
+                (0.45, st(py=H0 + h - 0.07 * H0, pz=0.3 * step, fh=h, th=12, arm=12, fore=24, spread=12, head=-14), 'smooth'),
+                (t_leave, st(py=H0 + h - 0.02 * H0, pz=step, fh=0.0, fa=ztd, air=1.0, tk=0.35, th=8, arm=-48, fore=48, spread=24, head=-14), 'smooth'),
+                (td, st(py=H0, pz=ztd - 0.08 * H0, fa=ztd, th=6, arm=-32, fore=38, spread=38, head=-10), {'py': 'fall', 'pz': 'lin', '*': 'smooth'}),
+                (td + 0.27, st(py=0.52 * H0, pz=ztd, fa=ztd, th=30, spine=16, arm=-20, fore=42, spread=44, head=-6), {'py': 'carry', 'pz': 'carry', '*': 'out'}),
+                (td + 0.80, st(pz=ztd, fa=ztd, arm=4, fore=14, spread=4), 'smooth'),
+                (td + 1.05, st(pz=ztd, fa=ztd, arm=4, fore=14, spread=4), 'lin')]
 
     def land_keys(L_, hard):
         top = H0 + L_['drop'] * H0; td = L_['touch']
-        k = [(0.0, st(py=top, air=1.0, tk=0.3, arm=-100 if hard else -55, fore=30, th=3, head=-10), 'lin'),
-             (td, st(py=H0, arm=-80 if hard else -60, fore=25, head=-8), 'fall')]
+        k = [(0.0, st(py=top, air=1.0, tk=0.35, arm=-56 if hard else -44, fore=48, spread=28 if hard else 22, th=6, head=-10), 'lin'),
+             (td, st(py=H0, arm=-38 if hard else -32, fore=44, spread=36 if hard else 28, head=-8), 'fall')]
         if hard:                                       # a deep crouch, a hand down, a moment before standing
-            k += [(td + L_['dip_after'], st(py=0.86 * L_['dip'] * H0, th=64, spine=30, hw=1.0, hz=0.15, hx=0.2, arm=-60, fore=30, head=-12), {'py': 'carry', '*': 'out'}),
-                  (td + L_['dip_after'] + L_['hold'], st(py=0.92 * L_['dip'] * H0, th=60, spine=28, hw=1.0, hz=0.12, hx=0.2, arm=-55, fore=30, head=0), 'smooth'),
-                  (td + L_['up_after'], st(), 'smooth')]
+            k += [(td + L_['dip_after'], st(py=0.86 * L_['dip'] * H0, th=64, spine=30, hw=1.0, hz=0.15, hx=0.2, arm=-45, fore=42, spread=24, head=-12), {'py': 'carry', '*': 'out'}),
+                  (td + L_['dip_after'] + L_['hold'], st(py=0.92 * L_['dip'] * H0, th=60, spine=28, hw=1.0, hz=0.12, hx=0.2, arm=-40, fore=40, spread=20, head=0), 'smooth'),
+                  (td + L_['up_after'], st(arm=4, fore=14, spread=4), 'smooth')]
         else:
-            k += [(td + L_['dip_after'], st(py=L_['dip'] * H0, th=16, spine=10, arm=-30, fore=30, head=-5), {'py': 'carry', '*': 'out'}),
-                  (td + L_['up_after'], st(), 'smooth')]
-        k.append((k[-1][0] + 0.25, st(), 'lin'))
+            k += [(td + L_['dip_after'], st(py=L_['dip'] * H0, th=22, spine=12, arm=-24, fore=48, spread=32, head=-6), {'py': 'carry', '*': 'out'}),
+                  (td + L_['up_after'], st(arm=4, fore=14, spread=4), 'smooth')]
+        k.append((k[-1][0] + 0.25, st(arm=4, fore=14, spread=4), 'lin'))
         return k
     out = []
     for name, keys, note in (

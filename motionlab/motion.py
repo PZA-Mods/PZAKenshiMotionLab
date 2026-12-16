@@ -482,9 +482,14 @@ class Driver:
             else: q[head] = r.local_from_world_delta(head, spec['head_rot'])
         if self.jaw is not None and spec.get('jaw_open'):
             q[self.jaw] = r.local_from_world_delta(self.jaw, mx.q_axis_angle([1, 0, 0], np.radians(spec['jaw_open'])))
-        for e, ch in self.arms:                                   # arms swing about the shoulder's side axis
+        for e, ch in self.arms:                                   # arms swing about the shoulder's side axis (+ optional lateral spread)
             a = spec.get('arm_swing', {}).get(e['side'], 0.0)
-            q[ch[0]] = r.local_from_world_delta(ch[0], mx.q_axis_angle([1, 0, 0], np.radians(a)))
+            sp_deg = spec.get('arm_spread', {}).get(e['side'], 0.0)
+            dq = mx.q_axis_angle([1, 0, 0], np.radians(a))
+            if sp_deg:
+                sgn = 1.0 if r.Wrest[ch[0]][0, 3] >= 0 else -1.0
+                dq = mx.q_mul(dq, mx.q_axis_angle([0, 0, 1], np.radians(sgn * sp_deg)))
+            q[ch[0]] = r.local_from_world_delta(ch[0], dq)
             if len(ch) > 1:
                 fb = spec.get('forearm_bend', 0.0)
                 if isinstance(fb, dict): fb = fb.get(e['side'], 0.0)
