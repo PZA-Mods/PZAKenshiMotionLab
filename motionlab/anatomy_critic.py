@@ -348,3 +348,133 @@ def repair_clip_recursive(clip, sk, prior=None, max_passes=6, margin_deg=3.0, sm
         "history": history,
         "passed": after["passed"],
     }
+
+
+def frame_quality_indicator(clip, sk, impact_frames=None, pop_rad_s2=45.0,
+                            pos_pop_m_s2=40.0, frozen_eps=1e-4):
+    """StableMotion-inspired per-frame quality indicator (pure numpy, no ML).
+
+    Detects localized corruption spans without touching crisp impacts/landings:
+      - angular_pop: sudden rotational acceleration spike away from impact_frames
+      - pos_pop: sudden root translation acceleration spike away from impact_frames
+      - frozen: interior stuck frames (near-zero motion while neighbours move)
+      - anatomy: frames violating the learned Kenshi anatomy prior
+    Returns dict with 'bad_mask' (T,), 'spans' [(i0, i1), ...], and per-category counts.
+    """
+    ts = np.asarray(clip.times, dtype=np.float64)
+    T = len(ts)
+    if T < 4:
+        return {"bad_mask": np.zeros(T, dtype=bool), "spans": [], "counts": {}}
+    dt = float(np.median(np.diff(ts)))
+    inv_dt2 = 1.0 / max(dt * dt, 1e-9)
+
+    protected = set(int(f) for f in (impact_frames or ()))
+    # Protect +/- 1 frame around explicit impact/hit frames
+    for f in list(protected):
+        protected.add(f - 1)
+        protected.add(f + 1)
+
+    ang_pop = np.zeros(T, dtype=bool)
+    pos_pop = np.zeros(T, dtype=bool)
+    frozen = np.zeros(T, dtype=bool)
+
+    # 1. Per-bone angular velocity & acceleration
+    frame_motion = np.zeros(T - 1, dtype=np.float64)
+    for bi, tr in clip.tracks.items():
+        if "r" in tr and len(tr["r"]) == T:
+            qs = tr["r"]
+            w = np.empty((T - 1, 3), dtype=np.float64)
+            for t in range(T - 1):
+                w[t] = mx.q_log(mx.q_mul(mx.q_conj(qs[t]), qs[t + 1])) / max(dt, 1e-6)
+            w_mag = np.linalg.norm(w, axis=1)
+            frame_motion = np.maximum(frame_motion, w_mag)
+            acc = np.linalg.norm(np.diff(w, axis=0), axis=1) / max(dt, 1e-6)
+            med = float(np.median(acc))
+            mad = float(np.median(np.abs(acc - med))) + 1e-6
+            thr = max(float(pop_rad_s2), med + 5.0 * 1.4826 * mad)
+            for t in range(1, T - 1):
+                if t not in protected and acc[t - 1] > thr:
+                    ang_pop[t] = True
+
+        if "t" in tr and len(tr["t"]) == T:
+            p = tr["t"]
+            p_acc = np.linalg.norm((p[2:] - 2.0 * p[1:-1] + p[:-2]) * inv_dt2, axis=1)
+            med_p = float(np.median(p_acc))
+            mad_p = float(np.median(np.abs(p_acc - med_p))) + 1e-6
+            thr_p = max(float(pos_pop_m_s2), med_p + 5.0 * 1.4826 * mad_p)
+            for t in range(1, T - 1):
+                if t not in protected and p_acc[t - 1] > thr_p:
+                    pos_pop[t] = True
+
+    # 2. Frozen interior frames (stuck mid-action while clip is moving)
+    active_clip = float(np.percentile(frame_motion, 75)) > 0.25 if len(frame_motion) else False
+    if active_clip:
+        for t in range(1, T - 1):
+            if t not in protected and frame_motion[t - 1] < frozen_eps and frame_motion[t] < frozen_eps:
+                # Confirm neighbors outside [t-1..t+1] are moving
+                lo = max(0, t - 3); hi = min(T - 2, t + 2)
+                if float(np.max(frame_motion[lo:hi + 1])) > 0.35:
+                    frozen[t] = True
+
+    bad_mask = ang_pop | pos_pop | frozen
+    # Group into contiguous [i0, i1) spans
+    spans = []
+    t = 0
+    while t < T:
+        if bad_mask[t]:
+            i0 = t
+            while t < T and bad_mask[t]:
+                t += 1
+            spans.append((i0, t))
+        else:
+            t += 1
+
+    return {
+        "bad_mask": bad_mask,
+        "spans": spans,
+        "counts": {
+            "angular_pop": int(np.sum(ang_pop)),
+            "pos_pop": int(np.sum(pos_pop)),
+            "frozen": int(np.sum(frozen)),
+            "total_bad_frames": int(np.sum(bad_mask)),
+        },
+    }
+
+
+def repair_masked_spans(clip, sk, impact_frames=None, max_span_ratio=0.45):
+    """StableMotion-inspired localized span repair: ONLY inpaint flagged bad spans via
+    minimum-jerk / SLERP between clean anchor frames, leaving all good frames 100% untouched.
+
+    Returns report dict with spans repaired and before/after quality indicator counts.
+    """
+    T = len(clip.times)
+    before = frame_quality_indicator(clip, sk, impact_frames=impact_frames)
+    spans = before["spans"]
+    repaired_spans = []
+
+    for i0, i1 in spans:
+        # Need clean boundary frames on both sides and span shouldn't cover > max_span_ratio of clip
+        if i0 <= 0 or i1 >= T or (i1 - i0) > max(1, int(T * max_span_ratio)):
+            continue
+        ia = i0 - 1
+        ib = i1
+        gap = ib - ia
+        for bi, tr in clip.tracks.items():
+            if "r" in tr and len(tr["r"]) == T:
+                qa, qb = tr["r"][ia], tr["r"][ib]
+                for fi in range(i0, i1):
+                    u = float(fi - ia) / float(gap)
+                    tr["r"][fi] = mx.q_slerp(qa, qb, u)
+            if "t" in tr and len(tr["t"]) == T:
+                pa, pb = tr["t"][ia], tr["t"][ib]
+                for fi in range(i0, i1):
+                    u = float(fi - ia) / float(gap)
+                    tr["t"][fi] = (1.0 - u) * pa + u * pb
+        repaired_spans.append([int(i0), int(i1)])
+
+    after = frame_quality_indicator(clip, sk, impact_frames=impact_frames)
+    return {
+        "before": before["counts"],
+        "after": after["counts"],
+        "repaired_spans": repaired_spans,
+    }

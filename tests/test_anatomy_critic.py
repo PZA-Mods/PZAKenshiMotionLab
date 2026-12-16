@@ -77,7 +77,43 @@ def test_backwards_hand_and_elbow_twist_repaired():
     print(f"PASS test_backwards_hand_and_elbow_twist_repaired: {rep['before']['total_violations']} -> {rep['after']['total_violations']} viols in {rep['passes_run']} passes")
 
 
+def test_stablemotion_masked_span_repair():
+    """Plant a localized 1-frame pop + 2-frame freeze; StableMotion indicator must repair ONLY bad spans
+    while leaving clean frames (and protected impact frames) 100% untouched."""
+    sk = _make_biped_arm_skel()
+    T = 30
+    ts = np.linspace(0.0, 1.0, T)
+    r_sh = sk.names.index("RightArm")
+    hips = sk.names.index("Hips")
+
+    # Smooth arc + sharp impact at frame 22
+    angs = np.linspace(0.0, 1.4, T)
+    q_clean = np.array([mx.q_axis_angle([1, 0, 0], a) for a in angs])
+    t_clean = np.column_stack([np.zeros(T), np.full(T, 0.95), np.linspace(0.0, 0.8, T)])
+
+    q_bad = q_clean.copy()
+    t_bad = t_clean.copy()
+    # Inject a severe localized pop at frame 10
+    q_bad[10] = mx.q_axis_angle([1, 0, 0], angs[10] + 1.2)
+    t_bad[10, 1] += 0.35
+    # Inject a crisp intentional impact at frame 22 (must be preserved!)
+    q_bad[22] = mx.q_axis_angle([1, 0, 0], angs[22] + 0.8)
+
+    clip = bake.Clip("pop_test", ts, {r_sh: {"r": q_bad}, hips: {"t": t_bad}}, loop=False)
+    q_impact_before = clip.tracks[r_sh]["r"][22].copy()
+    q_good_before = clip.tracks[r_sh]["r"][5].copy()
+
+    rep = ac.repair_masked_spans(clip, sk, impact_frames=[22])
+    print("StableMotion masked repair:", rep)
+    assert rep["before"]["total_bad_frames"] >= 1
+    assert rep["after"]["total_bad_frames"] == 0, f"Pop not cleared: {rep}"
+    assert np.allclose(clip.tracks[r_sh]["r"][5], q_good_before), "Clean frame was modified!"
+    assert np.allclose(clip.tracks[r_sh]["r"][22], q_impact_before), "Protected impact frame was smoothed!"
+    print(f"PASS test_stablemotion_masked_span_repair: spans={rep['repaired_spans']}")
+
+
 if __name__ == "__main__":
     test_prior_loaded_and_valid()
     test_backwards_hand_and_elbow_twist_repaired()
+    test_stablemotion_masked_span_repair()
     print("ALL ANATOMY CRITIC TESTS PASSED")
