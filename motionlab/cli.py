@@ -156,7 +156,7 @@ def _parse_amor_window(spec_str, length_s):
 
 
 def _clip_from_glb(path, clip_name=None, fps=30):
-    from . import bake, gltf
+    from . import bake, gltf, mathx as mx
     m = gltf.load_glb(path)
     if m.skeleton is None:
         sys.exit('no skin in %s' % path)
@@ -176,8 +176,9 @@ def _clip_from_glb(path, clip_name=None, fps=30):
     T = np.zeros((n, nb, 3), dtype=np.float64)
     S = np.zeros((n, nb, 3), dtype=np.float64)
     for fi, tt in enumerate(ts):
-        t_f, q_f, s_f = bake.sample_read_clip(sk, cn, float(tt))
-        T[fi], Q[fi], S[fi] = t_f, q_f, s_f
+        mats = bake.sample_read_clip(sk, cn, float(tt))
+        for b, M in enumerate(mats):
+            T[fi, b], Q[fi, b], S[fi, b] = mx.decompose(M)
     tracks = {b: {'r': Q[:, b], 't': T[:, b], 's': S[:, b]} for b in range(nb)}
     return m, bake.Clip(name, ts, tracks, loop=False)
 
