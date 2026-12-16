@@ -11,13 +11,14 @@
     -> Layer 2 Recursive Anatomy Critic & Wrist/Elbow Repair (anatomy_critic.py)
     -> Export (.glb, Kenshi .skeleton, .gif, 6-frame contact_sheet.png, report.json)
 """
+import copy
 import json
 import os
 import subprocess
 import sys
 import numpy as np
 
-from . import amor, anatomy_critic as ac, bake, curves, existing, footskate, gltf, kenshi_export, motion, passes, skinned_retarget as sr
+from . import amor, anatomy_critic as ac, bake, curves, existing, footskate, gltf, kenshi_export, mathx as mx, motion, passes, skinned_retarget as sr
 from .ogre import load as ogre_load
 
 # Standard Kenshi relative race mesh/skeleton paths (resolved against --kenshi-dir or Steam default)
@@ -29,6 +30,69 @@ RACE_PRESETS = {
     "hive_worker":  (r"data\character\meshes\stick_person\Stick_person.mesh", r"data\character\meshes\male_skeleton\male_skeleton.skeleton"),
     "skeleton":     (r"data\character\meshes\robot\robot.mesh",             r"data\character\meshes\male_skeleton\male_skeleton.skeleton"),
 }
+
+# Standard Kenshi relative weapon .mesh presets for preview rendering on Bip01 Prop2 (F183)
+WEAPON_PRESETS = {
+    "katana":      r"data\items\weapons\mesh\katana05_bare.mesh",
+    "nodachi":     r"data\items\weapons\mesh\nodachi_bare.mesh",
+    "falling_sun": r"data\items\weapons\mesh\heavy03.mesh",
+    "plank":       r"data\items\weapons\mesh\flatTopper_bare.mesh",
+    "sabre":       r"data\items\weapons\mesh\sabre02_bare.mesh",
+    "polearm":     r"data\items\weapons\mesh\polearm01.mesh",
+    "hacker":      r"data\items\weapons\mesh\hacker03_bare.mesh",
+    "club":        r"data\items\weapons\mesh\club03.mesh",
+}
+
+
+def resolve_weapon_path(weapon, kenshi_dir=None):
+    """Resolve a weapon preset name or explicit .mesh/.glb path for preview rendering."""
+    if not weapon:
+        return None
+    if os.path.exists(weapon):
+        return weapon
+    key = weapon.strip().lower()
+    if key not in WEAPON_PRESETS:
+        raise ValueError(f"Unknown weapon preset or missing path {weapon!r} (presets: {', '.join(sorted(WEAPON_PRESETS))})")
+    kdir = kenshi_dir or os.environ.get("KENSHI_DIR") or r"C:\Program Files (x86)\Steam\steamapps\common\Kenshi"
+    w_path = os.path.join(kdir, WEAPON_PRESETS[key])
+    if not os.path.exists(w_path):
+        raise FileNotFoundError(f"Kenshi weapon mesh not found at {w_path} (pass explicit .mesh path or --kenshi-dir)")
+    return w_path
+
+
+def attach_weapon_to_model(base_model, weapon_path, socket_name="Bip01 Prop2"):
+    """Return a copy of base_model with a weapon .mesh/.glb rigidly skinned to Bip01 Prop2
+    using Kenshi's exact F183 convention (zero offset, zero rotation, blade +Y, edge +Z).
+    Used for preview GIF / contact-sheet rendering only; never modifies base_model."""
+    sk = base_model.skeleton
+    if sk is None or socket_name not in sk.names:
+        return base_model
+    wm = ogre_load.load_mesh(weapon_path) if weapon_path.lower().endswith(".mesh") else gltf.load_glb(weapon_path)
+    prop_idx = sk.names.index(socket_name)
+    Wprop = sk.world_rest()[prop_idx]
+    Rprop, tprop = Wprop[:3, :3], Wprop[:3, 3]
+
+    wv = (wm.verts @ Rprop.T) + tprop
+    wn = mx.norm(wm.normals @ Rprop.T)
+    wt = wm.tris + len(base_model.verts)
+
+    m = copy.copy(base_model)
+    m.verts = np.vstack([base_model.verts, wv])
+    m.normals = np.vstack([base_model.normals, wn])
+    m.tris = np.vstack([base_model.tris, wt])
+    if base_model.uvs is not None and wm.uvs is not None:
+        m.uvs = np.vstack([base_model.uvs, wm.uvs])
+    elif base_model.uvs is not None:
+        m.uvs = np.vstack([base_model.uvs, np.zeros((len(wv), 2), dtype=base_model.uvs.dtype)])
+
+    k = base_model.joints.shape[1]
+    wj = np.zeros((len(wv), k), dtype=base_model.joints.dtype)
+    ww = np.zeros((len(wv), k), dtype=base_model.weights.dtype)
+    wj[:, 0] = prop_idx
+    ww[:, 0] = 1.0
+    m.joints = np.vstack([base_model.joints, wj])
+    m.weights = np.vstack([base_model.weights, ww])
+    return m
 
 
 def resolve_race_paths(race="human_male", mesh=None, skeleton=None, kenshi_dir=None):
@@ -105,7 +169,7 @@ vk.smpl_pt_to_ref_glb(pt, ref_glb, fps=30.0)
 def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleton=None,
              kenshi_dir=None, fps=30, amor_window=None, clearance_m=0.035,
              moving_cam=False, strict_conf=False, mirror=False, make_gif=True,
-             skip_footskate=False, skip_masked_spans=False):
+             skip_footskate=False, skip_masked_spans=False, weapon=None):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline."""
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(src_path))[0]
@@ -200,7 +264,14 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     if make_gif:
         gif_out = os.path.join(out_dir, f"{clip_name}_kenshi.gif")
         cn = next(iter(gltf.read_clips(glb_out).values()))
-        bake.gif_from_clip(m, m.skeleton, cn, float(clip.times[-1]), gif_out, fps=fps, label=clip_name)
+        preview_m = m
+        gif_label = clip_name
+        w_path = resolve_weapon_path(weapon, kenshi_dir=kenshi_dir) if weapon else None
+        if w_path:
+            preview_m = attach_weapon_to_model(m, w_path)
+            gif_label = f"{clip_name} [{os.path.splitext(os.path.basename(w_path))[0]}]"
+            report["preview_weapon"] = os.path.basename(w_path)
+        bake.gif_from_clip(preview_m, m.skeleton, cn, float(clip.times[-1]), gif_out, fps=fps, label=gif_label)
         outputs["gif"] = gif_out
         try:
             from PIL import Image

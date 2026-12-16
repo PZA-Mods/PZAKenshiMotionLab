@@ -307,6 +307,7 @@ def cmd_auto(a):
         kenshi_dir=a.kenshi_dir, fps=a.fps, amor_window=a.amor, clearance_m=a.clearance_m,
         moving_cam=a.moving_cam, strict_conf=a.strict_conf, mirror=a.mirror,
         make_gif=not a.no_gif, skip_footskate=a.no_footskate, skip_masked_spans=a.no_masked_spans,
+        weapon=a.weapon,
     )
 
 
@@ -436,6 +437,7 @@ def main(argv=None):
     au.add_argument('--no-gif', action='store_true', dest='no_gif')
     au.add_argument('--no-footskate', action='store_true', dest='no_footskate')
     au.add_argument('--no-masked-spans', action='store_true', dest='no_masked_spans')
+    au.add_argument('--weapon', help='attach weapon mesh to Bip01 Prop2 for GIF/sheet preview only (preset: katana, nodachi, falling_sun, plank, sabre, polearm, hacker, club, or explicit .mesh/.glb path)')
 
     a = ap.parse_args(argv)
     {'rig': cmd_rig, 'export': cmd_export, 'decimate': cmd_decimate, 'sequence': cmd_sequence,
