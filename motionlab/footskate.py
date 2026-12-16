@@ -154,9 +154,11 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
     # Phase 1: detect plant intervals & measure slide before
     intervals = {}
     slides_before = []
+    floor_y_map = {}
     for sd, _, _, _ in leg_chains:
-        # Use empirical floor minimum if clip sits slightly offset from rest ankle_y
-        floor_y = min(ankle_y[sd], float(np.percentile(foot_pos[sd][:, 1], 5)))
+        # Use clip's own 5th-percentile lowest foot height so offset rigs/clips still detect ground plants
+        floor_y = float(np.percentile(foot_pos[sd][:, 1], 5))
+        floor_y_map[sd] = floor_y
         ivs = _detect_plant_intervals(foot_pos[sd], floor_y, dt,
                                       height_margin=height_margin, vel_thresh=vel_thresh,
                                       min_len=min_plant_frames)
@@ -174,7 +176,7 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
     plant_weight = {sd: np.zeros(T, dtype=np.float64) for sd, _, _, _ in leg_chains}
 
     for sd, _, _, _ in leg_chains:
-        floor_y = min(ankle_y[sd], float(np.percentile(foot_pos[sd][:, 1], 5)))
+        floor_y = floor_y_map[sd]
         for i0, i1 in intervals[sd]:
             c_xz = np.mean(foot_pos[sd][i0:i1, [0, 2]], axis=0)
             c_lock = np.array([c_xz[0], floor_y, c_xz[1]], dtype=np.float64)
