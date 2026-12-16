@@ -716,6 +716,6 @@ def smooth_clip_limbs(clip, sk, passes=2, sigma=1.15):
                     if dq[3] < 0.0:
                         dq = -dq
                     acc += wi * mx.q_log(dq)
-                out[t] = mx.q_norm(mx.q_mul(q0, mx.q_exp(acc)))
+                out[t] = mx.norm(mx.q_mul(q0, mx.q_exp(acc)))
             qs = unroll_quaternions(out)
         tr['r'] = qs
