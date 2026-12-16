@@ -80,7 +80,7 @@ def read(path):
     while r.p < mend:
         start = r.p
         cid, ln = r.chunk()
-        if cid is None: break
+        if cid is None or ln < 6: break
         if cid == M_SUBMESH:
             sub = {'material': r.s(), 'shared': r.b()}
             n = r.u32(); i32 = r.b()
@@ -89,6 +89,7 @@ def read(path):
             send = start + ln
             while r.p < send:
                 s2 = r.p; c2, l2 = r.chunk()
+                if c2 is None or l2 < 6: break
                 if c2 == M_GEOMETRY: sub['geometry'] = read_geometry(r, s2 + l2); r.p = s2 + l2
                 elif c2 == M_SUBMESH_BONE_ASSIGNMENT:
                     sub['bones'].append((r.u32(), r.u16(), r.f32())); r.p = s2 + l2

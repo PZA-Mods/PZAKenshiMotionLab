@@ -93,12 +93,17 @@ def extract(path, fps=30):
         for k in ('foot', 'q_foot', 'knee', 'hand', 'elbow', 'hand_y',
                   'q_clav', 'q_upper', 'q_fore', 'q_hand'):
             cur[s + '_' + k] = []
+    has_r_weapon = 'r_weapon' in R
+    if has_r_weapon:
+        cur['r_q_prop_w'] = []
     for t in ts:
         W = sk.world(sample_read_clip(sk, clip, float(t)))
         g, pel, chest, head, feet, arms = frames(W)
         p = g['hips'] - o; p[1] = g['hips'][1] - ground
         cur['pelvis'].append(p / H)
         cur['q_pel'].append(_q(pel @ pel0.T)); cur['q_chest'].append(_q(chest @ chest0.T)); cur['q_head'].append(_q(head @ head0.T))
+        if has_r_weapon:
+            cur['r_q_prop_w'].append(_q(Rw(W, 'r_weapon')))
         for s in 'lr':
             f = g[s + '_foot'] - o; f[1] = g[s + '_foot'][1] - ground
             cur[s + '_foot'].append(f / H)
@@ -211,6 +216,8 @@ def curve_clip(drv, cur, name, note='retargeted from a reference clip'):
                 ar[sd + '_upper'] = mx.norm(mx.q_mul(mx.q_conj(d_clav), d_upper))
                 ar[sd + '_fore'] = mx.norm(mx.q_mul(mx.q_conj(d_upper), d_fore))
                 ar[sd + '_hand'] = mx.norm(mx.q_mul(mx.q_conj(d_fore), d_hand))
+            if 'r_q_prop_w' in cur:
+                ar['R_prop_w'] = _at(cur, 'r_q_prop_w', t)
             sp['arm_rel'] = ar
         else:
             sp['hands_rel'] = {}
