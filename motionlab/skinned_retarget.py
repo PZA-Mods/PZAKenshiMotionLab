@@ -84,8 +84,19 @@ def extract_surface_anchors(verts, sk, roles_map, n_radial=8, bone_weights=None)
             continue
         bi = roles_map[role]
         origin = bone_pos[bi]
-        # Select mesh vertices within a vertical slab around this bone
-        slab_h = 0.08 * height
+        # Tight per-role vertical slab so neck/head do not absorb shoulder/upper-chest vertices
+        if role == 'neck':
+            slab_h = 0.03 * height
+            max_core = 0.08 * height
+            cap_rad = 0.055 * height
+        elif role == 'head':
+            slab_h = 0.05 * height
+            max_core = 0.11 * height
+            cap_rad = 0.070 * height
+        else:
+            slab_h = 0.07 * height
+            max_core = 0.26 * height
+            cap_rad = 0.22 * height
         mask = np.abs(V[:, 1] - origin[1]) <= slab_h
         if np.sum(mask) < 6:
             # Widen slab if sparse
@@ -105,14 +116,13 @@ def extract_surface_anchors(verts, sk, roles_map, n_radial=8, bone_weights=None)
             cos_a = proj / np.maximum(r_xz, 1e-6)
             in_sec = cos_a > 0.72
             if np.any(in_sec):
-                # 90th percentile radius avoids outlier vertices (e.g. outstretched arms in T-pose)
+                # 85th percentile radius avoids outlier vertices (e.g. outstretched arms in T-pose)
                 sec_r = r_xz[in_sec]
-                # Filter out arms (> 0.28 * height from spine centerline)
-                core = sec_r[sec_r < 0.26 * height]
+                core = sec_r[sec_r < max_core]
                 rad = float(np.percentile(core, 85)) if len(core) else float(np.percentile(sec_r, 50))
             else:
-                rad = 0.08 * height
-            rad = max(rad, 0.03 * height)
+                rad = 0.045 * height if role == 'neck' else (0.06 * height if role == 'head' else 0.08 * height)
+            rad = float(np.clip(rad, 0.03 * height, cap_rad))
             role_r.append(rad)
             pt = origin + d * rad
             # Soft-project onto mesh slab for tight surface conformance
@@ -357,9 +367,15 @@ def refine_clip_skinned_clearance(clip, model, clearance_m=0.035, smooth_sigma=1
             center = W[bi][:3, 3]
             rel = pt - center
             axial = float(np.dot(rel, sp_ax))
-            if abs(axial) > 0.14 * anchor_data['height']:
+            # Tight per-role axial half-height so the chest cylinder does not extend into neck/face
+            # and self-contact gestures (neck slap, smoking, saluting) can reach skin surface.
+            ax_lim = (0.04 * anchor_data['height'] if role == 'neck'
+                      else (0.065 * anchor_data['height'] if role == 'head'
+                            else 0.09 * anchor_data['height']))
+            if abs(axial) > ax_lim:
                 continue
-            rad = anchor_data['body_radii'].get(role, 0.12) + float(clearance_m)
+            role_clear = 0.0 if role in ('neck', 'head') else float(clearance_m)
+            rad = anchor_data['body_radii'].get(role, 0.12) + role_clear
             rel_rad = rel - axial * sp_ax
             dist_rad = float(np.linalg.norm(rel_rad))
             if dist_rad < rad:
