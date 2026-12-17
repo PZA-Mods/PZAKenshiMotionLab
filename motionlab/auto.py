@@ -166,6 +166,83 @@ vk.smpl_pt_to_ref_glb(pt, ref_glb, fps=30.0)
     return src_path, "direct"
 
 
+def _orient_and_ground_clip(clip, sk, auto_front=False):
+    """Ground a clip's standing foot height to the skeleton's rest-pose floor (eliminating
+    GVHMR/camera-space vertical hover offsets in exported Kenshi .skeletons) and optionally
+    rotate root 180 deg around Y if the subject starts facing -Z (so previews and in-game
+    idles face +Z front 3/4 under the key light)."""
+    from . import mathx as mx, reference
+
+    roles_map = reference.roles(sk)
+    n_bones = len(sk.names)
+    T = len(clip.times)
+    if T == 0 or 0 not in clip.tracks or "t" not in clip.tracks[0]:
+        return {"grounded": False, "flipped_front": False}
+
+    def _fk_frame(fi):
+        W = [None] * n_bones
+        for bi in range(n_bones):
+            tr = clip.tracks.get(bi, {})
+            t = tr["t"][fi] if "t" in tr else sk.rest_t[bi]
+            q = tr["r"][fi] if "r" in tr else sk.rest_q[bi]
+            s = tr["s"][fi] if "s" in tr else sk.rest_s[bi]
+            M = mx.trs(t, q, s)
+            p = sk.parents[bi]
+            W[bi] = M if p < 0 else (W[p] @ M)
+        return W
+
+    # 1. Auto front-facing (+Z): check frame-0 shoulder line (L -> R crossed with +Y points forward)
+    flipped = False
+    if auto_front and "l_shoulder" in roles_map and "r_shoulder" in roles_map and "r" in clip.tracks[0]:
+        W0 = _fk_frame(0)
+        p_ls = W0[roles_map["l_shoulder"]][:3, 3]
+        p_rs = W0[roles_map["r_shoulder"]][:3, 3]
+        fwd = np.cross(p_ls - p_rs, np.array([0.0, 1.0, 0.0], dtype=np.float64))
+        fn = float(np.linalg.norm(fwd))
+        if fn > 1e-5 and (fwd[2] / fn) < -0.35:
+            q_flip = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float64)
+            rt0 = sk.rest_t[0]
+            tr0 = np.asarray(clip.tracks[0]["t"], dtype=np.float64).copy()
+            tr0[:, 0] = 2.0 * rt0[0] - tr0[:, 0]
+            tr0[:, 2] = 2.0 * rt0[2] - tr0[:, 2]
+            clip.tracks[0]["t"] = tr0
+            qr0 = np.asarray(clip.tracks[0]["r"], dtype=np.float64).copy()
+            for k in range(T):
+                qr0[k] = mx.q_mul(q_flip, qr0[k])
+            clip.tracks[0]["r"] = qr0
+            flipped = True
+
+    # 2. Ground-level root Y normalization: align 5th-percentile lowest foot height to rest-pose foot height
+    # (preserves full airborne jump height while removing static camera-space vertical hover offsets).
+    foot_roles = [r for r in ("l_foot", "r_foot", "l_toe", "r_toe") if r in roles_map]
+    y_shift = 0.0
+    if foot_roles:
+        W_rest = [None] * n_bones
+        for bi in range(n_bones):
+            M = mx.trs(sk.rest_t[bi], sk.rest_q[bi], sk.rest_s[bi])
+            p = sk.parents[bi]
+            W_rest[bi] = M if p < 0 else (W_rest[p] @ M)
+        rest_foot_y = min(float(W_rest[roles_map[r]][1, 3]) for r in foot_roles)
+
+        step = max(1, T // 120)
+        min_ys = []
+        for fi in range(0, T, step):
+            W = _fk_frame(fi)
+            min_ys.append(min(float(W[roles_map[r]][1, 3]) for r in foot_roles))
+        clip_floor_y = float(np.percentile(min_ys, 5))
+        y_shift = clip_floor_y - rest_foot_y
+        if abs(y_shift) > 0.01:
+            tr0 = np.asarray(clip.tracks[0]["t"], dtype=np.float64).copy()
+            tr0[:, 1] -= y_shift
+            clip.tracks[0]["t"] = tr0
+
+    return {
+        "grounded": bool(foot_roles),
+        "y_shift_removed_m": round(float(y_shift), 4),
+        "flipped_front": flipped,
+    }
+
+
 def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleton=None,
              kenshi_dir=None, fps=30, amor_window=None, clearance_m=0.035,
              moving_cam=False, strict_conf=False, mirror=False, make_gif=True,
@@ -242,6 +319,11 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
         "violations_after": anat["after"]["total_violations"],
         "worst_excess_deg": anat["after"]["worst_excess_deg"],
     }
+
+    # Stage 7.5: Auto front-facing (+Z) for GVHMR clips + ground-level root Y normalization
+    # so exported Kenshi .skeletons never hover above the ground plane and previews face the key light.
+    is_gvhmr = (report.get("ingest") == "video_gvhmr") or os.path.basename(src_path).lower().endswith("_ref.glb")
+    report["grounding"] = _orient_and_ground_clip(clip, m.skeleton, auto_front=is_gvhmr)
 
     # Overall PASS/FAIL gate
     report["frames"] = len(clip.times)
