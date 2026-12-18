@@ -307,7 +307,7 @@ def cmd_auto(a):
         kenshi_dir=a.kenshi_dir, fps=a.fps, amor_window=a.amor, clearance_m=a.clearance_m,
         moving_cam=a.moving_cam, strict_conf=a.strict_conf, mirror=a.mirror,
         make_gif=not a.no_gif, skip_footskate=a.no_footskate, skip_masked_spans=a.no_masked_spans,
-        weapon=a.weapon,
+        weapon=a.weapon, blend_idle=a.blend_idle, idle_pose=a.idle_pose, loop=a.loop, grip=a.grip,
     )
 
 
@@ -438,6 +438,14 @@ def main(argv=None):
     au.add_argument('--no-footskate', action='store_true', dest='no_footskate')
     au.add_argument('--no-masked-spans', action='store_true', dest='no_masked_spans')
     au.add_argument('--weapon', help='attach weapon mesh to Bip01 Prop2 for GIF/sheet preview only (preset: katana, nodachi, falling_sun, plank, sabre, polearm, hacker, club, or explicit .mesh/.glb path)')
+    au.add_argument('--blend-idle', type=float, default=0.0, dest='blend_idle',
+                    help='smoothly blend first/last N seconds from/to vanilla idle pose (e.g. 0.30)')
+    au.add_argument('--idle-pose', default='idle_stand_relax', dest='idle_pose',
+                    help='vanilla .skeleton animation name for --blend-idle (default: idle_stand_relax)')
+    au.add_argument('--loop', action='store_true',
+                    help='close start-to-end rotational/vertical seam for seamless cyclic looping')
+    au.add_argument('--grip', choices=('relaxed', 'fist', 'cig', '1h', '2h'),
+                    help='apply wrist alignment preset (+ 2-bone off-hand hilt IK lock for 2h)')
 
     a = ap.parse_args(argv)
     {'rig': cmd_rig, 'export': cmd_export, 'decimate': cmd_decimate, 'sequence': cmd_sequence,

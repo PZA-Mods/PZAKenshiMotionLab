@@ -246,7 +246,8 @@ def _orient_and_ground_clip(clip, sk, auto_front=False):
 def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleton=None,
              kenshi_dir=None, fps=30, amor_window=None, clearance_m=0.035,
              moving_cam=False, strict_conf=False, mirror=False, make_gif=True,
-             skip_footskate=False, skip_masked_spans=False, weapon=None):
+             skip_footskate=False, skip_masked_spans=False, weapon=None,
+             blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline."""
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(src_path))[0]
@@ -324,6 +325,18 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     # so exported Kenshi .skeletons never hover above the ground plane and previews face the key light.
     is_gvhmr = (report.get("ingest") == "video_gvhmr") or os.path.basename(src_path).lower().endswith("_ref.glb")
     report["grounding"] = _orient_and_ground_clip(clip, m.skeleton, auto_front=is_gvhmr)
+
+    # Stage 7.6: Optional hand-grip / 2H off-hand IK lock + seamless idle blending / loop closure
+    if grip or (blend_idle and float(blend_idle) > 0.0) or loop:
+        from . import polish
+        if grip:
+            report["grip"] = polish.apply_hand_grip(clip, m.skeleton, grip=grip)
+        if loop:
+            report["loop"] = polish.close_loop(clip, m.skeleton)
+        if blend_idle and float(blend_idle) > 0.0:
+            report["idle_blend"] = polish.blend_to_idle(
+                clip, m.skeleton, skel_path=skel_path, idle_name=idle_pose, blend_s=float(blend_idle)
+            )
 
     # Overall PASS/FAIL gate
     report["frames"] = len(clip.times)
