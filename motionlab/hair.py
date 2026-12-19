@@ -302,7 +302,8 @@ def grow_guide_strands(scalp, recipe, seed=42):
         card_col = int(rc.get("card_col", 0))
 
         for i in range(len(roots)):
-            p = roots[i] + rnorms[i] * 0.0025  # root anchored cleanly on scalp
+            # Tuck root slightly into scalp (-1.5mm) so card bases never show as flat shingle edges
+            p = roots[i] - rnorms[i] * 0.0015
             n0 = rnorms[i]
             L = length_base * (1.0 + float(rng.uniform(-len_jit, len_jit)))
             ds = L / n_segs
@@ -697,35 +698,36 @@ HAIR_PRESETS = {
         },
     },
     "madara_mane": {
-        "description": "Wild spiky blue-black Uchiha mane: asymmetric right-eye-covering bangs, sunburst crown spikes, and massive layered spiky back mane",
-        "color_rgb": [22, 24, 30],
+        "description": "Jet-black Uchiha layered spiky mane: seamless overlapped crown, asymmetric right-eye bangs, sleek jagged shoulder & back spikes",
+        "color_rgb": [14, 15, 18],
         "global": {
-            "part_x": -0.008,
-            "part_strength": 0.62,
-            "tip_taper": 0.96,
-            "arch_scale": 0.28,
+            "part_x": -0.015,
+            "part_strength": 0.14,
+            "tip_taper": 0.97,
+            "arch_scale": 0.24,
             "segments": 10,
         },
         "regions": {
-            "front": {"count": 18, "length": 0.22, "length_jitter": 0.16, "lift": 0.30, "gravity": 1.25, "sweep_z": 0.05, "abs_sweep_x": -0.06, "flare_out": 0.16, "wave_amp": 0.004, "width": 0.036, "card_col": 0},
-            "top": {"count": 32, "length": 0.34, "length_jitter": 0.18, "lift": 0.38, "gravity": 1.28, "sweep_z": -0.35, "flare_out": 0.35, "wave_amp": 0.005, "width": 0.048, "card_col": 0},
-            "crown": {"count": 34, "length": 0.56, "length_jitter": 0.16, "lift": 0.32, "gravity": 1.32, "sweep_z": -0.38, "flare_out": 0.38, "wave_amp": 0.007, "wave_freq": 1.2, "width": 0.056, "card_col": 0},
-            "nape": {"count": 26, "length": 0.48, "length_jitter": 0.16, "lift": 0.22, "gravity": 1.35, "sweep_z": -0.30, "flare_out": 0.28, "wave_amp": 0.006, "wave_freq": 1.1, "width": 0.050, "card_col": 1},
-            "left_side": {"count": 22, "length": 0.40, "length_jitter": 0.18, "lift": 0.28, "gravity": 1.30, "sweep_z": -0.26, "flare_out": 0.38, "wave_amp": 0.005, "width": 0.048, "card_col": 1},
-            "right_side": {"count": 22, "length": 0.40, "length_jitter": 0.18, "lift": 0.28, "gravity": 1.30, "sweep_z": -0.26, "flare_out": 0.38, "wave_amp": 0.005, "width": 0.048, "card_col": 1},
-            "left_temple": {"count": 7, "length": 0.23, "length_jitter": 0.14, "lift": 0.16, "gravity": 1.35, "sweep_z": 0.06, "flare_out": 0.08, "wave_amp": 0.004, "width": 0.032, "card_col": 1},
-            "right_temple": {"count": 9, "length": 0.25, "length_jitter": 0.14, "lift": 0.16, "gravity": 1.35, "sweep_z": 0.10, "abs_sweep_x": -0.06, "flare_out": 0.08, "wave_amp": 0.004, "width": 0.036, "card_col": 1},
+            "front": {"count": 20, "length": 0.22, "length_jitter": 0.14, "lift": 0.18, "gravity": 1.38, "sweep_z": 0.08, "abs_sweep_x": -0.22, "flare_out": 0.05, "wave_amp": 0.003, "width": 0.036, "card_col": 0},
+            "top": {"count": 38, "length": 0.30, "length_jitter": 0.16, "lift": 0.22, "gravity": 1.35, "sweep_z": -0.52, "flare_out": 0.14, "wave_amp": 0.004, "width": 0.044, "card_col": 0},
+            "crown": {"count": 38, "length": 0.56, "length_jitter": 0.14, "lift": 0.20, "gravity": 1.48, "sweep_z": -0.35, "flare_out": 0.16, "wave_amp": 0.005, "wave_freq": 1.0, "width": 0.052, "card_col": 0},
+            "nape": {"count": 28, "length": 0.50, "length_jitter": 0.14, "lift": 0.14, "gravity": 1.52, "sweep_z": -0.24, "flare_out": 0.12, "wave_amp": 0.004, "wave_freq": 1.0, "width": 0.048, "card_col": 1},
+            "left_side": {"count": 22, "length": 0.36, "length_jitter": 0.15, "lift": 0.16, "gravity": 1.48, "sweep_z": -0.28, "flare_out": 0.14, "wave_amp": 0.004, "width": 0.042, "card_col": 1},
+            "right_side": {"count": 22, "length": 0.36, "length_jitter": 0.15, "lift": 0.16, "gravity": 1.48, "sweep_z": -0.28, "flare_out": 0.14, "wave_amp": 0.004, "width": 0.042, "card_col": 1},
+            "left_temple": {"count": 7, "length": 0.22, "length_jitter": 0.12, "lift": 0.12, "gravity": 1.45, "sweep_z": 0.05, "flare_out": 0.04, "wave_amp": 0.003, "width": 0.028, "card_col": 1},
+            "right_temple": {"count": 9, "length": 0.25, "length_jitter": 0.12, "lift": 0.12, "gravity": 1.45, "sweep_z": 0.08, "abs_sweep_x": -0.06, "flare_out": 0.04, "wave_amp": 0.003, "width": 0.032, "card_col": 1},
         },
         "extra_layers": [
-            # Dense crown/parting root-fill bridge so zero scalp peeks through the top part
-            {"region": "top", "count": 14, "max_abs_x": 0.040, "length": 0.22, "length_jitter": 0.15, "lift": 0.22, "gravity": 1.35, "sweep_z": -0.25, "flare_out": 0.20, "wave_amp": 0.003, "width": 0.052, "tip_taper": 0.94, "card_col": 0},
-            # Iconic upturned spiky crown sunburst
-            {"region": "top", "count": 16, "length": 0.14, "length_jitter": 0.22, "lift": 1.45, "gravity": -0.12, "sweep_z": -0.28, "flare_out": 0.48, "wave_amp": 0.003, "width": 0.034, "tip_taper": 0.97, "card_col": 1},
-            {"region": "crown", "count": 12, "length": 0.16, "length_jitter": 0.20, "lift": 1.30, "gravity": 0.10, "sweep_z": -0.50, "flare_out": 0.58, "wave_amp": 0.003, "width": 0.036, "tip_taper": 0.97, "card_col": 1},
-            # Mid-tier jagged flared side/back mane spikes (layered silhouette down shoulders & back)
-            {"region": "crown", "count": 16, "length": 0.34, "length_jitter": 0.22, "lift": 0.48, "gravity": 1.05, "sweep_z": -0.50, "flare_out": 0.62, "wave_amp": 0.005, "width": 0.046, "tip_taper": 0.96, "card_col": 1},
-            {"region": "left_side", "count": 10, "length": 0.26, "length_jitter": 0.20, "lift": 0.45, "gravity": 1.08, "sweep_z": -0.28, "flare_out": 0.60, "wave_amp": 0.004, "width": 0.038, "tip_taper": 0.96, "card_col": 2},
-            {"region": "right_side", "count": 10, "length": 0.26, "length_jitter": 0.20, "lift": 0.45, "gravity": 1.08, "sweep_z": -0.28, "flare_out": 0.60, "wave_amp": 0.004, "width": 0.038, "tip_taper": 0.96, "card_col": 2},
+            # Shingle-overlapped front<->top bridge (front roots sweeping back + top roots sweeping forward -> ZERO top-down seam!)
+            {"region": "front", "count": 16, "length": 0.24, "length_jitter": 0.14, "lift": 0.22, "gravity": 1.25, "sweep_z": -0.70, "flare_out": 0.10, "wave_amp": 0.003, "width": 0.044, "tip_taper": 0.96, "card_col": 0},
+            {"region": "top", "count": 16, "max_abs_x": 0.050, "length": 0.24, "length_jitter": 0.14, "lift": 0.20, "gravity": 1.32, "sweep_z": 0.30, "abs_sweep_x": -0.22, "flare_out": 0.04, "wave_amp": 0.003, "width": 0.042, "tip_taper": 0.97, "card_col": 0},
+            # Swept-back crown sunburst spikes (compact & sharp like the wig photo, not frizzy)
+            {"region": "top", "count": 14, "max_abs_x": 0.055, "length": 0.13, "length_jitter": 0.20, "lift": 1.15, "gravity": 0.05, "sweep_z": -0.65, "flare_out": 0.22, "wave_amp": 0.002, "width": 0.028, "tip_taper": 0.97, "card_col": 1},
+            {"region": "crown", "count": 12, "length": 0.15, "length_jitter": 0.18, "lift": 0.95, "gravity": 0.22, "sweep_z": -0.70, "flare_out": 0.30, "wave_amp": 0.002, "width": 0.032, "tip_taper": 0.97, "card_col": 1},
+            # Mid-tier jagged back/shoulder spikes (layered silhouette down the back)
+            {"region": "crown", "count": 18, "length": 0.34, "length_jitter": 0.18, "lift": 0.28, "gravity": 1.35, "sweep_z": -0.45, "flare_out": 0.28, "wave_amp": 0.004, "width": 0.042, "tip_taper": 0.97, "card_col": 1},
+            {"region": "left_side", "count": 10, "length": 0.25, "length_jitter": 0.16, "lift": 0.24, "gravity": 1.38, "sweep_z": -0.30, "flare_out": 0.26, "wave_amp": 0.003, "width": 0.034, "tip_taper": 0.97, "card_col": 2},
+            {"region": "right_side", "count": 10, "length": 0.25, "length_jitter": 0.16, "lift": 0.24, "gravity": 1.38, "sweep_z": -0.30, "flare_out": 0.26, "wave_amp": 0.003, "width": 0.034, "tip_taper": 0.97, "card_col": 2},
         ],
     },
 }
