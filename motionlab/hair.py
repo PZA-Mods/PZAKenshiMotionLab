@@ -143,7 +143,7 @@ def _full_scalp_mask(n_verts, head_mask, scalp_mask):
     return out
 
 
-def _build_scalp_cap(body, scalp, offset_m=0.0035, max_abs_x=None):
+def _build_scalp_cap(body, scalp, offset_m=0.0065, max_abs_x=None):
     """Build a tight hair-colored scalp under-cap (standard in game hair assets) so parting seams
     and moving LEAF hair cards never expose bare skull skin underneath."""
     sk = body.skeleton
@@ -513,7 +513,7 @@ def strands_to_hair_cards(strands, body, scalp, atlas_rgb=None, scalp_cap=True, 
     voff = 0
 
     if scalp_cap:
-        cap = _build_scalp_cap(body, scalp, offset_m=0.0035, max_abs_x=cap_max_abs_x)
+        cap = _build_scalp_cap(body, scalp, offset_m=0.0065, max_abs_x=cap_max_abs_x)
         if cap is not None:
             cV, cT, cUV, cJ, cW = cap
             all_V.append(cV)
