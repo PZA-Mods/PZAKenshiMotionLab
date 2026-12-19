@@ -267,12 +267,46 @@ def signed_clearance(V_g, V_col, N_col, tree=None):
     return d, a, na
 
 
-def planar_dat_project(V_prev, V_cand, V_col, N_col, tree, eps):
+def _outer_collider_hull(uV, uN, body_V, body_N):
+    """Filter double-walled under-layer garments to their outward-facing shell relative to the body."""
+    nn = _nearest_indices(uV, body_V)
+    b_out = body_N[nn]
+    rad = uV - body_V[nn]
+    rad_len = np.linalg.norm(rad, axis=1, keepdims=True)
+    out_dir = np.where(rad_len > 1e-3, rad / np.maximum(rad_len, 1e-8), b_out)
+    ref_dir = 0.5 * b_out + 0.5 * out_dir
+    dots = np.einsum("ij,ij->i", uN, ref_dir)
+    keep = dots > 0.05
+    if int(np.sum(keep)) < max(16, len(uV) // 10):
+        return uV, np.where((dots < 0)[:, None], -uN, uN)
+    return uV[keep], uN[keep]
+
+
+def signed_clearance_layers(V_g, layers, layer_radius=0.12):
+    """Per-layer signed clearance across [body, under_layer_1, ...], selecting the most-violating
+    (minimum signed clearance) layer per vertex. Partial-body under-layers only activate within
+    `layer_radius` so a chestplate never pulls a knee-level skirt."""
+    d, a, na = signed_clearance(V_g, layers[0][0], layers[0][1])
+    for uV, uN in layers[1:]:
+        du, au, nau = signed_clearance(V_g, uV, uN)
+        dist_u = np.linalg.norm(V_g - au, axis=1)
+        active = (dist_u < layer_radius) & (du < d)
+        if np.any(active):
+            d = np.where(active, du, d)
+            a = np.where(active[:, None], au, a)
+            na = np.where(active[:, None], nau, na)
+    return d, a, na
+
+
+def planar_dat_project(V_prev, V_cand, V_col, N_col, tree, eps, layers=None):
     """Planar-DAT (Divide and Project, Chen et al. / NVIDIA SIGGRAPH 2026):
     Solver-agnostic penetration-free step truncation. Truncates ONLY the normal
     displacement toward the collider half-space (a, n_a) while leaving tangential
     sliding dV_t completely unconstrained so folds and wrinkles never deadlock or flatten."""
-    d_cand, a, na = signed_clearance(V_cand, V_col, N_col)
+    if layers is not None and len(layers) > 1:
+        d_cand, a, na = signed_clearance_layers(V_cand, layers)
+    else:
+        d_cand, a, na = signed_clearance(V_cand, V_col, N_col)
     viol = d_cand < eps
     if not np.any(viol):
         return V_cand, 0
@@ -302,11 +336,16 @@ def optimize_lobofit(
     w_lap=6.0,
     w_reg=0.25,
     tight_band=0.045,
+    collider_layers=None,
 ):
     """Alternating pure-NumPy CG Laplacian + collision & fit-style tightness optimization (LoBoFit Section 5.3)
     coupled with Planar-DAT penetration-free normal-only step truncation (SIGGRAPH 2026)."""
     N = len(V_init)
     L_op = build_laplacian(V_src, tris)
+    layers = collider_layers if collider_layers is not None else [(tgt_col_V, tgt_col_N)]
+
+    def _clear(V_q):
+        return signed_clearance_layers(V_q, layers) if len(layers) > 1 else signed_clearance(V_q, tgt_col_V, tgt_col_N)
 
     # Source garment-to-body signed distances (for fit-style tightness preservation on tight regions)
     d_src, _, _ = signed_clearance(V_src, src_body_V, src_body_N)
@@ -318,7 +357,7 @@ def optimize_lobofit(
     scale = float(np.linalg.norm(delta_init) / max(np.linalg.norm(delta_src), 1e-8))
     delta_target = 0.65 * delta_init + 0.35 * (delta_src * scale)
 
-    d0, _, _ = signed_clearance(V_init, tgt_col_V, tgt_col_N)
+    d0, _, _ = _clear(V_init)
     pen_before = int(np.sum(d0 < eps))
     worst_before = float(np.min(d0)) if len(d0) else 0.0
 
@@ -327,7 +366,7 @@ def optimize_lobofit(
     dat_clamps_total = 0
 
     for it in range(n_iters):
-        d, a, na = signed_clearance(V, tgt_col_V, tgt_col_N)
+        d, a, na = _clear(V)
         w_c = np.zeros(N, dtype=np.float64)
         V_c = V.copy()
 
@@ -348,18 +387,18 @@ def optimize_lobofit(
 
         rhs = rhs_base + w_c[:, None] * V_c
         V_cand = _cg_solve(_matvec, rhs, V, max_iters=45, tol=1e-5)
-        V, n_clamped = planar_dat_project(V, V_cand, tgt_col_V, tgt_col_N, None, eps)
+        V, n_clamped = planar_dat_project(V, V_cand, tgt_col_V, tgt_col_N, None, eps, layers=layers)
         dat_clamps_total += n_clamped
 
-    # Final multi-pass Planar-DAT crease sweep (handles curved armpit/collar corners cleanly)
+    # Final multi-pass Planar-DAT crease sweep (handles curved armpit/collar/pauldron corners cleanly)
     for _ in range(8):
-        V_new, n_c = planar_dat_project(V, V, tgt_col_V, tgt_col_N, None, eps)
+        V_new, n_c = planar_dat_project(V, V, tgt_col_V, tgt_col_N, None, eps, layers=layers)
         dat_clamps_total += n_c
         V = V_new
         if n_c == 0:
             break
 
-    d_end, _, _ = signed_clearance(V, tgt_col_V, tgt_col_N)
+    d_end, _, _ = _clear(V)
     lap_drift = float(np.mean(np.linalg.norm(_lap_apply(L_op, V) - delta_init, axis=1)))
     return V, {
         "verts": int(N),
@@ -437,20 +476,22 @@ def refit_garment(
     src_bV = np.asarray(src_body.verts, dtype=np.float64)
     src_bN = compute_vertex_normals(src_bV, src_body.tris)
 
-    col_Vs = [np.asarray(tgt_body.verts, dtype=np.float64)]
-    col_Ns = [compute_vertex_normals(col_Vs[0], tgt_body.tris)]
+    tgt_bV = np.asarray(tgt_body.verts, dtype=np.float64)
+    tgt_bN = compute_vertex_normals(tgt_bV, tgt_body.tris)
+    collider_layers = [(tgt_bV, tgt_bN)]
+    under_models = []
     for ul_path in under_layers:
         ul = _load_model(ul_path, ts_path)
+        under_models.append(ul)
         uV = np.asarray(ul.verts, dtype=np.float64)
-        col_Vs.append(uV)
-        col_Ns.append(compute_vertex_normals(uV, ul.tris))
-    tgt_col_V = np.vstack(col_Vs)
-    tgt_col_N = np.vstack(col_Ns)
+        uN = compute_vertex_normals(uV, ul.tris)
+        collider_layers.append(_outer_collider_hull(uV, uN, tgt_bV, tgt_bN))
 
     V_opt, metrics = optimize_lobofit(
         V_init, V_src, garment.tris,
-        src_bV, src_bN, tgt_col_V, tgt_col_N,
+        src_bV, src_bN, tgt_bV, tgt_bN,
         eps=eps_m, n_iters=iters,
+        collider_layers=collider_layers,
     )
 
     out_m = copy.copy(garment)
@@ -476,35 +517,46 @@ def refit_garment(
 
     if preview_png:
         _render_refit_preview(src_body, garment, tgt_body, out_m, preview_png,
-                              f"Source ({report['src_race']})", f"LoBoFit -> {report['tgt_race']}")
+                              f"Source ({report['src_race']})", f"LoBoFit -> {report['tgt_race']}",
+                              tgt_under=under_models)
         report["preview_png"] = preview_png
     return out_m, report
 
 
-def _combine_vis(body, garment):
-    """Combine body + garment into one static mesh with distinct two-tone texture for preview."""
+def _combine_vis(body, garment, under_layers=()):
+    """Combine body + optional under-layers + outer garment with distinct tones for preview."""
     m = copy.copy(body)
+    verts = [body.verts]
+    norms = [compute_vertex_normals(body.verts, body.tris).astype(np.float32)]
+    tris = [body.tris.astype(np.int32)]
+    uvs = [np.full((len(body.verts), 2), [1.0 / 6.0, 0.5], dtype=np.float32)]
     voff = len(body.verts)
-    m.verts = np.vstack([body.verts, garment.verts]).astype(np.float32)
-    bn = compute_vertex_normals(body.verts, body.tris).astype(np.float32)
-    gn = compute_vertex_normals(garment.verts, garment.tris).astype(np.float32)
-    m.normals = np.vstack([bn, gn])
-    m.tris = np.vstack([body.tris, garment.tris + voff]).astype(np.int32)
-    uv_b = np.full((len(body.verts), 2), [0.25, 0.5], dtype=np.float32)
-    uv_g = np.full((len(garment.verts), 2), [0.75, 0.5], dtype=np.float32)
-    m.uvs = np.vstack([uv_b, uv_g])
-    # 2x1 float32 RGB texture: left = warm body clay, right = slate garment cloth
-    tex = np.array([[[0.78, 0.62, 0.50], [0.24, 0.35, 0.52]]], dtype=np.float32)
+    for ul in under_layers:
+        verts.append(ul.verts)
+        norms.append(compute_vertex_normals(ul.verts, ul.tris).astype(np.float32))
+        tris.append((ul.tris + voff).astype(np.int32))
+        uvs.append(np.full((len(ul.verts), 2), [3.0 / 6.0, 0.5], dtype=np.float32))
+        voff += len(ul.verts)
+    verts.append(garment.verts)
+    norms.append(compute_vertex_normals(garment.verts, garment.tris).astype(np.float32))
+    tris.append((garment.tris + voff).astype(np.int32))
+    uvs.append(np.full((len(garment.verts), 2), [5.0 / 6.0, 0.5], dtype=np.float32))
+    m.verts = np.vstack(verts).astype(np.float32)
+    m.normals = np.vstack(norms)
+    m.tris = np.vstack(tris)
+    m.uvs = np.vstack(uvs)
+    # 3x1 float32 RGB texture: warm body clay | bronze/steel armour | slate indigo cloak
+    tex = np.array([[[0.78, 0.62, 0.50], [0.58, 0.48, 0.36], [0.24, 0.35, 0.52]]], dtype=np.float32)
     m.texture = {"image": tex, "factor": (1.0, 1.0, 1.0, 1.0)}
     return m
 
 
-def _render_refit_preview(src_body, src_garm, tgt_body, tgt_garm, out_png, label_l, label_r):
+def _render_refit_preview(src_body, src_garm, tgt_body, tgt_garm, out_png, label_l, label_r, tgt_under=()):
     from PIL import Image, ImageDraw
     from . import render
 
-    def _shot(body, garm, label):
-        vis = _combine_vis(body, garm)
+    def _shot(body, garm, label, under=()):
+        vis = _combine_vis(body, garm, under_layers=under)
         lo = vis.verts.min(axis=0)
         hi = vis.verts.max(axis=0)
         centre = np.array([0.0, 0.5 * float(hi[1] + lo[1]), 0.0])
@@ -517,7 +569,7 @@ def _render_refit_preview(src_body, src_garm, tgt_body, tgt_garm, out_png, label
         return im
 
     im_l = _shot(src_body, src_garm, label_l)
-    im_r = _shot(tgt_body, tgt_garm, label_r)
+    im_r = _shot(tgt_body, tgt_garm, label_r, under=tgt_under)
     out = Image.new("RGB", (im_l.width + im_r.width, im_l.height))
     out.paste(im_l, (0, 0))
     out.paste(im_r, (im_l.width, 0))
