@@ -371,6 +371,7 @@ def grow_guide_strands(scalp, recipe, seed=42):
                 "width": width * float(rng.uniform(0.85, 1.18)),
                 "tip_taper": tip_taper,
                 "arch_scale": arch_scale,
+                "card_style": rc.get("card_style", global_cfg.get("card_style", "ribbon")),
                 "region": reg_name,
                 "card_col": card_col,
             })
@@ -548,6 +549,87 @@ def strands_to_hair_cards(strands, body, scalp, atlas_rgb=None, scalp_cap=True, 
         ts = np.linspace(0.0, 1.0, M)
         tip_taper = float(st.get("tip_taper", 0.62))
         arch_scale = float(st.get("arch_scale", 0.18))
+        card_style = st.get("card_style", "ribbon")
+
+        if card_style == "spike3d":
+            # Sculpted closed 4-sided diamond-profile anime spike tube converging to a single razor tip vertex!
+            # Ring per segment k=0..M-2: [left, top_ridge, right, bottom_ridge] -> crisp 3D facets from every angle.
+            w_prof = w_base * (0.85 + 0.25 * np.sin(ts * np.pi * 0.65)) * np.maximum(0.0, (1.0 - ts) ** 1.12)
+            thick = w_prof * max(arch_scale, 0.30)
+            n_rings = M - 1
+            n_v_card = n_rings * 4 + 1  # +1 single needle tip vertex
+            V_card = np.zeros((n_v_card, 3), dtype=np.float32)
+            UV_card = np.zeros((n_v_card, 2), dtype=np.float32)
+            J_card = np.zeros((n_v_card, 4), dtype=np.uint16)
+            W_card = np.zeros((n_v_card, 4), dtype=np.float32)
+
+            for k in range(n_rings):
+                hw = 0.5 * w_prof[k]
+                th = thick[k]
+                p = pts[k]
+                V_card[4 * k + 0] = p - side[k] * hw
+                V_card[4 * k + 1] = p + out_n[k] * th
+                V_card[4 * k + 2] = p + side[k] * hw
+                V_card[4 * k + 3] = p - out_n[k] * (0.45 * th)
+
+                v_uv = float(ts[k])
+                UV_card[4 * k + 0] = [u0, v_uv]
+                UV_card[4 * k + 1] = [u_mid, v_uv]
+                UV_card[4 * k + 2] = [u1, v_uv]
+                UV_card[4 * k + 3] = [u_mid, v_uv]
+
+                y = float(p[1])
+                if y >= y_neck:
+                    jb, wb = (hi, 0, 0, 0), (1.0, 0.0, 0.0, 0.0)
+                else:
+                    alpha_n = float(np.clip((y_neck - y) / 0.16, 0.0, 0.65))
+                    jb, wb = (hi, ni, si, 0), (1.0 - alpha_n, alpha_n * 0.65, alpha_n * 0.35, 0.0)
+                for c in range(4):
+                    J_card[4 * k + c] = jb
+                    W_card[4 * k + c] = wb
+
+            # Final razor tip vertex
+            tip_idx = n_rings * 4
+            V_card[tip_idx] = pts[-1]
+            UV_card[tip_idx] = [u_mid, 1.0]
+            y_tip = float(pts[-1, 1])
+            if y_tip >= y_neck:
+                J_card[tip_idx], W_card[tip_idx] = (hi, 0, 0, 0), (1.0, 0.0, 0.0, 0.0)
+            else:
+                alpha_n = float(np.clip((y_neck - y_tip) / 0.16, 0.0, 0.65))
+                J_card[tip_idx] = (hi, ni, si, 0)
+                W_card[tip_idx] = (1.0 - alpha_n, alpha_n * 0.65, alpha_n * 0.35, 0.0)
+
+            tris = []
+            for k in range(n_rings - 1):
+                r0 = voff + 4 * k
+                r1 = voff + 4 * (k + 1)
+                for c in range(4):
+                    cn = (c + 1) % 4
+                    tris.append((r0 + c, r1 + c, r0 + cn))
+                    tris.append((r0 + cn, r1 + c, r1 + cn))
+            # 4-triangle pyramid cap closing cleanly to the single razor tip
+            r_last = voff + 4 * (n_rings - 1)
+            t_glob = voff + tip_idx
+            for c in range(4):
+                cn = (c + 1) % 4
+                tris.append((r_last + c, t_glob, r_last + cn))
+
+            if st["region"] == "ponytail" or (float(np.linalg.norm(pts[-1] - pts[0])) > 0.22):
+                leaf_chains.append({
+                    "region": st["region"],
+                    "root_vert": int(voff + 1),
+                    "center_verts": [int(voff + 4 * k + 1) for k in range(n_rings)] + [int(t_glob)],
+                })
+
+            all_V.append(V_card)
+            all_UV.append(UV_card)
+            all_T.append(np.asarray(tris, dtype=np.int32))
+            all_J.append(J_card)
+            all_W.append(W_card)
+            voff += n_v_card
+            continue
+
         # 3-vertex arched cross-section (left, raised center ridge, right) -> volumetric from all angles
         w_prof = w_base * (0.82 + 0.28 * np.sin(ts * np.pi * 0.72)) * np.maximum(0.03, 1.0 - tip_taper * ts ** 1.85)
         arch = w_prof * arch_scale
@@ -703,39 +785,44 @@ HAIR_PRESETS = {
         },
     },
     "madara_mane": {
-        "description": "Jet-black sculpted Uchiha spiky mane: clean V-part face reveal, bold radial crown spikes, and layered sawtooth back mane",
-        "color_rgb": [16, 17, 20],
+        "description": "Sculpted 3D diamond-profile Uchiha spiky mane: open left eye, right-eye diagonal bangs, radial crown sunburst, and 5 stepped feathered back tiers",
+        "color_rgb": [26, 28, 32],
         "global": {
-            "part_x": 0.008,
-            "part_strength": 0.55,
-            "tip_taper": 0.98,
-            "arch_scale": 0.34,
-            "segments": 10,
+            "part_x": 0.014,
+            "part_strength": 0.68,
+            "card_style": "spike3d",
+            "arch_scale": 0.36,
+            "segments": 9,
             "scalp_cap": True,
         },
         "regions": {
-            # Clean inverted-V face reveal: part slightly toward left eye (+X), sweep framing locks cleanly down both cheeks
-            "front": {"count": 14, "length": 0.22, "length_jitter": 0.14, "lift": 0.22, "gravity": 1.35, "sweep_z": 0.04, "sweep_x": 0.45, "flare_out": 0.12, "wave_amp": 0.002, "width": 0.046, "card_col": 0},
-            "top": {"count": 32, "length": 0.28, "length_jitter": 0.16, "lift": 0.30, "gravity": 1.25, "sweep_z": -0.45, "flare_out": 0.28, "wave_amp": 0.003, "width": 0.056, "card_col": 0},
-            "crown": {"count": 34, "length": 0.54, "length_jitter": 0.15, "lift": 0.28, "gravity": 1.42, "sweep_z": -0.42, "flare_out": 0.24, "wave_amp": 0.004, "wave_freq": 1.0, "width": 0.064, "card_col": 0},
-            "nape": {"count": 24, "length": 0.48, "length_jitter": 0.14, "lift": 0.18, "gravity": 1.48, "sweep_z": -0.28, "flare_out": 0.18, "wave_amp": 0.003, "wave_freq": 1.0, "width": 0.058, "card_col": 0},
-            "left_side": {"count": 20, "length": 0.34, "length_jitter": 0.16, "lift": 0.24, "gravity": 1.38, "sweep_z": -0.22, "flare_out": 0.30, "wave_amp": 0.003, "width": 0.054, "card_col": 0},
-            "right_side": {"count": 20, "length": 0.34, "length_jitter": 0.16, "lift": 0.24, "gravity": 1.38, "sweep_z": -0.22, "flare_out": 0.30, "wave_amp": 0.003, "width": 0.054, "card_col": 0},
-            "left_temple": {"count": 6, "length": 0.24, "length_jitter": 0.12, "lift": 0.14, "gravity": 1.45, "sweep_z": 0.06, "sweep_x": 0.12, "flare_out": 0.08, "wave_amp": 0.002, "width": 0.036, "card_col": 1},
-            "right_temple": {"count": 8, "length": 0.25, "length_jitter": 0.12, "lift": 0.14, "gravity": 1.45, "sweep_z": 0.08, "sweep_x": 0.08, "flare_out": 0.08, "wave_amp": 0.002, "width": 0.038, "card_col": 1},
+            # Clean asymmetric face reveal: left eye (+X) open, sharp framing spikes sweeping past both cheeks
+            "front": {"count": 10, "length": 0.21, "length_jitter": 0.12, "lift": 0.20, "gravity": 1.38, "sweep_z": 0.05, "sweep_x": 0.62, "flare_out": 0.14, "wave_amp": 0.002, "width": 0.044, "card_col": 0},
+            "top": {"count": 24, "length": 0.26, "length_jitter": 0.15, "lift": 0.34, "gravity": 1.18, "sweep_z": -0.52, "flare_out": 0.36, "wave_amp": 0.002, "width": 0.052, "card_col": 0},
+            # Tier 4: Long cascading lower-back mane spikes
+            "crown": {"count": 26, "length": 0.52, "length_jitter": 0.14, "lift": 0.28, "gravity": 1.42, "sweep_z": -0.42, "flare_out": 0.26, "wave_amp": 0.003, "wave_freq": 1.0, "width": 0.058, "card_col": 0},
+            # Tier 5: Deep nape inner layer filling the back silhouette solid
+            "nape": {"count": 20, "length": 0.46, "length_jitter": 0.12, "lift": 0.16, "gravity": 1.50, "sweep_z": -0.26, "flare_out": 0.18, "wave_amp": 0.003, "wave_freq": 1.0, "width": 0.054, "card_col": 0},
+            # Bold spiky side halo framing cheeks & shoulders
+            "left_side": {"count": 16, "length": 0.30, "length_jitter": 0.16, "lift": 0.30, "gravity": 1.28, "sweep_z": -0.20, "flare_out": 0.42, "wave_amp": 0.002, "width": 0.050, "card_col": 0},
+            "right_side": {"count": 16, "length": 0.30, "length_jitter": 0.16, "lift": 0.30, "gravity": 1.28, "sweep_z": -0.20, "flare_out": 0.42, "wave_amp": 0.002, "width": 0.050, "card_col": 0},
+            "left_temple": {"count": 5, "length": 0.23, "length_jitter": 0.10, "lift": 0.14, "gravity": 1.45, "sweep_z": 0.06, "sweep_x": 0.28, "flare_out": 0.08, "wave_amp": 0.002, "width": 0.034, "card_col": 0},
+            "right_temple": {"count": 7, "length": 0.24, "length_jitter": 0.10, "lift": 0.14, "gravity": 1.45, "sweep_z": 0.08, "sweep_x": 0.06, "flare_out": 0.08, "wave_amp": 0.002, "width": 0.038, "card_col": 0},
         },
         "extra_layers": [
-            # Dense crown/parting overlap sweeping back across centerline (seals top seam completely while keeping front V open!)
-            {"region": "front", "count": 14, "length": 0.24, "length_jitter": 0.14, "lift": 0.24, "gravity": 1.25, "sweep_z": -0.75, "flare_out": 0.14, "wave_amp": 0.002, "width": 0.052, "tip_taper": 0.97, "card_col": 0},
-            # 3 signature sharp center-right eye bangs (framing right brow/eye without covering nose or left eye)
-            {"region": "front", "count": 5, "max_abs_x": 0.035, "length": 0.18, "length_jitter": 0.15, "lift": 0.18, "gravity": 1.40, "sweep_z": 0.12, "abs_sweep_x": -0.20, "flare_out": 0.04, "wave_amp": 0.002, "width": 0.034, "tip_taper": 0.98, "card_col": 0},
-            # Bold radial anime crown spikes (matching the spiky halo in the wig & anime refs)
-            {"region": "top", "count": 16, "length": 0.14, "length_jitter": 0.18, "lift": 1.25, "gravity": 0.02, "sweep_z": -0.45, "flare_out": 0.45, "wave_amp": 0.002, "width": 0.040, "tip_taper": 0.98, "card_col": 0},
-            {"region": "crown", "count": 14, "length": 0.17, "length_jitter": 0.18, "lift": 1.05, "gravity": 0.18, "sweep_z": -0.65, "flare_out": 0.50, "wave_amp": 0.002, "width": 0.044, "tip_taper": 0.98, "card_col": 0},
-            # Mid-tier jagged sawtooth spikes radiating down the sides & back
-            {"region": "crown", "count": 18, "length": 0.34, "length_jitter": 0.18, "lift": 0.38, "gravity": 1.20, "sweep_z": -0.58, "flare_out": 0.45, "wave_amp": 0.003, "width": 0.054, "tip_taper": 0.98, "card_col": 0},
-            {"region": "left_side", "count": 10, "length": 0.24, "length_jitter": 0.16, "lift": 0.35, "gravity": 1.22, "sweep_z": -0.25, "flare_out": 0.48, "wave_amp": 0.002, "width": 0.046, "tip_taper": 0.98, "card_col": 0},
-            {"region": "right_side", "count": 10, "length": 0.24, "length_jitter": 0.16, "lift": 0.35, "gravity": 1.22, "sweep_z": -0.25, "flare_out": 0.48, "wave_amp": 0.002, "width": 0.046, "tip_taper": 0.98, "card_col": 0},
+            # Seamless crown overlap (seals top hairline behind the open V-part)
+            {"region": "front", "count": 12, "length": 0.22, "length_jitter": 0.12, "lift": 0.26, "gravity": 1.15, "sweep_z": -0.80, "flare_out": 0.18, "wave_amp": 0.002, "width": 0.050, "card_col": 0},
+            # 4 signature diagonal right-eye bangs (draping over right eye -X while keeping left eye +X 100% clear)
+            {"region": "front", "count": 5, "max_abs_x": 0.028, "length": 0.19, "length_jitter": 0.14, "lift": 0.16, "gravity": 1.42, "sweep_z": 0.10, "abs_sweep_x": -0.34, "flare_out": 0.04, "wave_amp": 0.002, "width": 0.036, "card_col": 0},
+            # Tier 1: Iconic radial crown sunburst spikes (bold upturned anime silhouette)
+            {"region": "top", "count": 14, "length": 0.15, "length_jitter": 0.18, "lift": 1.42, "gravity": -0.08, "sweep_z": -0.35, "flare_out": 0.55, "wave_amp": 0.001, "width": 0.042, "card_col": 0},
+            # Tier 2: Upper-back stepped feather spikes
+            {"region": "crown", "count": 14, "length": 0.21, "length_jitter": 0.16, "lift": 0.92, "gravity": 0.35, "sweep_z": -0.70, "flare_out": 0.58, "wave_amp": 0.002, "width": 0.048, "card_col": 0},
+            # Tier 3: Mid-back stepped feather spikes
+            {"region": "crown", "count": 16, "length": 0.36, "length_jitter": 0.16, "lift": 0.42, "gravity": 1.12, "sweep_z": -0.62, "flare_out": 0.48, "wave_amp": 0.002, "width": 0.054, "card_col": 0},
+            # Upper-side flaring anime cheek spikes
+            {"region": "left_side", "count": 8, "length": 0.21, "length_jitter": 0.16, "lift": 0.48, "gravity": 0.98, "sweep_z": -0.22, "flare_out": 0.62, "wave_amp": 0.002, "width": 0.044, "card_col": 0},
+            {"region": "right_side", "count": 8, "length": 0.21, "length_jitter": 0.16, "lift": 0.48, "gravity": 0.98, "sweep_z": -0.22, "flare_out": 0.62, "wave_amp": 0.002, "width": 0.044, "card_col": 0},
         ],
     },
 }
