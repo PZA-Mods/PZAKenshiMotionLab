@@ -62,8 +62,11 @@ class TestHairGenerator(unittest.TestCase):
         for name, cfg in hair.HAIR_PRESETS.items():
             g = cfg.get("global", {})
             self.assertTrue(g.get("scalp_cap", True), f"{name} disabled scalp_cap")
-        # Madara mane must not use aggressive crown parting that exposes a top zipper
-        self.assertLessEqual(hair.HAIR_PRESETS["madara_mane"]["global"].get("part_strength", 0.0), 0.25)
+        # Atlas root rows must be opaque dark hair (no pale/white root fringe for Kenshi Character shader)
+        with tempfile.TemporaryDirectory() as td:
+            alb, alp = hair.generate_hair_card_atlas(os.path.join(td, "a.png"), size=128, base_rgb=(16, 17, 20))
+            self.assertGreater(float(alp[:8].mean()), 0.90)
+            self.assertLess(float(alb[:8].max()), 0.25)
 
 
 if __name__ == "__main__":

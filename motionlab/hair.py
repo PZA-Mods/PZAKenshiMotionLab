@@ -471,9 +471,14 @@ def generate_hair_card_atlas(out_rgba_png, out_normal_png=None, size=512, base_r
             c_alb = np.where(mask[:, :, None], tint[:, None, :] * w_new + c_alb * (1.0 - w_new), c_alb)
             c_alp = np.clip(np.maximum(c_alp, f_alpha), 0.0, 1.0)
 
-        # Fill RGB under low-alpha fringe to prevent dark mipmap bleeding
-        low = c_alp < 0.08
-        c_alb[low] = base * 0.85
+        # Fill 100% of background with dark root-to-tip fiber shade (no grey/white fringe for opaque Kenshi Character shader)
+        low = c_alp < 0.25
+        bg_shade = (0.72 + 0.18 * ys)[:, None, None] * base[None, None, :]
+        c_alb = np.where(low[:, :, None], bg_shade, c_alb)
+        # Ensure root band (top 8% of card) is solid dark hair, never faded pale/white
+        root_rows = int(0.08 * H)
+        c_alb[:root_rows] = np.minimum(c_alb[:root_rows], base[None, None, :] * 0.92)
+        c_alp[:root_rows] = np.maximum(c_alp[:root_rows], 0.95)
         albedo[:, x0 : x0 + col_w] = c_alb
         alpha[:, x0 : x0 + col_w] = c_alp
         height[:, x0 : x0 + col_w] = c_h
@@ -698,36 +703,39 @@ HAIR_PRESETS = {
         },
     },
     "madara_mane": {
-        "description": "Jet-black Uchiha layered spiky mane: seamless overlapped crown, asymmetric right-eye bangs, sleek jagged shoulder & back spikes",
-        "color_rgb": [14, 15, 18],
+        "description": "Jet-black sculpted Uchiha spiky mane: clean V-part face reveal, bold radial crown spikes, and layered sawtooth back mane",
+        "color_rgb": [16, 17, 20],
         "global": {
-            "part_x": -0.015,
-            "part_strength": 0.14,
-            "tip_taper": 0.97,
-            "arch_scale": 0.24,
+            "part_x": 0.008,
+            "part_strength": 0.55,
+            "tip_taper": 0.98,
+            "arch_scale": 0.34,
             "segments": 10,
+            "scalp_cap": True,
         },
         "regions": {
-            "front": {"count": 20, "length": 0.22, "length_jitter": 0.14, "lift": 0.18, "gravity": 1.38, "sweep_z": 0.08, "abs_sweep_x": -0.22, "flare_out": 0.05, "wave_amp": 0.003, "width": 0.036, "card_col": 0},
-            "top": {"count": 38, "length": 0.30, "length_jitter": 0.16, "lift": 0.22, "gravity": 1.35, "sweep_z": -0.52, "flare_out": 0.14, "wave_amp": 0.004, "width": 0.044, "card_col": 0},
-            "crown": {"count": 38, "length": 0.56, "length_jitter": 0.14, "lift": 0.20, "gravity": 1.48, "sweep_z": -0.35, "flare_out": 0.16, "wave_amp": 0.005, "wave_freq": 1.0, "width": 0.052, "card_col": 0},
-            "nape": {"count": 28, "length": 0.50, "length_jitter": 0.14, "lift": 0.14, "gravity": 1.52, "sweep_z": -0.24, "flare_out": 0.12, "wave_amp": 0.004, "wave_freq": 1.0, "width": 0.048, "card_col": 1},
-            "left_side": {"count": 22, "length": 0.36, "length_jitter": 0.15, "lift": 0.16, "gravity": 1.48, "sweep_z": -0.28, "flare_out": 0.14, "wave_amp": 0.004, "width": 0.042, "card_col": 1},
-            "right_side": {"count": 22, "length": 0.36, "length_jitter": 0.15, "lift": 0.16, "gravity": 1.48, "sweep_z": -0.28, "flare_out": 0.14, "wave_amp": 0.004, "width": 0.042, "card_col": 1},
-            "left_temple": {"count": 7, "length": 0.22, "length_jitter": 0.12, "lift": 0.12, "gravity": 1.45, "sweep_z": 0.05, "flare_out": 0.04, "wave_amp": 0.003, "width": 0.028, "card_col": 1},
-            "right_temple": {"count": 9, "length": 0.25, "length_jitter": 0.12, "lift": 0.12, "gravity": 1.45, "sweep_z": 0.08, "abs_sweep_x": -0.06, "flare_out": 0.04, "wave_amp": 0.003, "width": 0.032, "card_col": 1},
+            # Clean inverted-V face reveal: part slightly toward left eye (+X), sweep framing locks cleanly down both cheeks
+            "front": {"count": 14, "length": 0.22, "length_jitter": 0.14, "lift": 0.22, "gravity": 1.35, "sweep_z": 0.04, "sweep_x": 0.45, "flare_out": 0.12, "wave_amp": 0.002, "width": 0.046, "card_col": 0},
+            "top": {"count": 32, "length": 0.28, "length_jitter": 0.16, "lift": 0.30, "gravity": 1.25, "sweep_z": -0.45, "flare_out": 0.28, "wave_amp": 0.003, "width": 0.056, "card_col": 0},
+            "crown": {"count": 34, "length": 0.54, "length_jitter": 0.15, "lift": 0.28, "gravity": 1.42, "sweep_z": -0.42, "flare_out": 0.24, "wave_amp": 0.004, "wave_freq": 1.0, "width": 0.064, "card_col": 0},
+            "nape": {"count": 24, "length": 0.48, "length_jitter": 0.14, "lift": 0.18, "gravity": 1.48, "sweep_z": -0.28, "flare_out": 0.18, "wave_amp": 0.003, "wave_freq": 1.0, "width": 0.058, "card_col": 0},
+            "left_side": {"count": 20, "length": 0.34, "length_jitter": 0.16, "lift": 0.24, "gravity": 1.38, "sweep_z": -0.22, "flare_out": 0.30, "wave_amp": 0.003, "width": 0.054, "card_col": 0},
+            "right_side": {"count": 20, "length": 0.34, "length_jitter": 0.16, "lift": 0.24, "gravity": 1.38, "sweep_z": -0.22, "flare_out": 0.30, "wave_amp": 0.003, "width": 0.054, "card_col": 0},
+            "left_temple": {"count": 6, "length": 0.24, "length_jitter": 0.12, "lift": 0.14, "gravity": 1.45, "sweep_z": 0.06, "sweep_x": 0.12, "flare_out": 0.08, "wave_amp": 0.002, "width": 0.036, "card_col": 1},
+            "right_temple": {"count": 8, "length": 0.25, "length_jitter": 0.12, "lift": 0.14, "gravity": 1.45, "sweep_z": 0.08, "sweep_x": 0.08, "flare_out": 0.08, "wave_amp": 0.002, "width": 0.038, "card_col": 1},
         },
         "extra_layers": [
-            # Shingle-overlapped front<->top bridge (front roots sweeping back + top roots sweeping forward -> ZERO top-down seam!)
-            {"region": "front", "count": 16, "length": 0.24, "length_jitter": 0.14, "lift": 0.22, "gravity": 1.25, "sweep_z": -0.70, "flare_out": 0.10, "wave_amp": 0.003, "width": 0.044, "tip_taper": 0.96, "card_col": 0},
-            {"region": "top", "count": 16, "max_abs_x": 0.050, "length": 0.24, "length_jitter": 0.14, "lift": 0.20, "gravity": 1.32, "sweep_z": 0.30, "abs_sweep_x": -0.22, "flare_out": 0.04, "wave_amp": 0.003, "width": 0.042, "tip_taper": 0.97, "card_col": 0},
-            # Swept-back crown sunburst spikes (compact & sharp like the wig photo, not frizzy)
-            {"region": "top", "count": 14, "max_abs_x": 0.055, "length": 0.13, "length_jitter": 0.20, "lift": 1.15, "gravity": 0.05, "sweep_z": -0.65, "flare_out": 0.22, "wave_amp": 0.002, "width": 0.028, "tip_taper": 0.97, "card_col": 1},
-            {"region": "crown", "count": 12, "length": 0.15, "length_jitter": 0.18, "lift": 0.95, "gravity": 0.22, "sweep_z": -0.70, "flare_out": 0.30, "wave_amp": 0.002, "width": 0.032, "tip_taper": 0.97, "card_col": 1},
-            # Mid-tier jagged back/shoulder spikes (layered silhouette down the back)
-            {"region": "crown", "count": 18, "length": 0.34, "length_jitter": 0.18, "lift": 0.28, "gravity": 1.35, "sweep_z": -0.45, "flare_out": 0.28, "wave_amp": 0.004, "width": 0.042, "tip_taper": 0.97, "card_col": 1},
-            {"region": "left_side", "count": 10, "length": 0.25, "length_jitter": 0.16, "lift": 0.24, "gravity": 1.38, "sweep_z": -0.30, "flare_out": 0.26, "wave_amp": 0.003, "width": 0.034, "tip_taper": 0.97, "card_col": 2},
-            {"region": "right_side", "count": 10, "length": 0.25, "length_jitter": 0.16, "lift": 0.24, "gravity": 1.38, "sweep_z": -0.30, "flare_out": 0.26, "wave_amp": 0.003, "width": 0.034, "tip_taper": 0.97, "card_col": 2},
+            # Dense crown/parting overlap sweeping back across centerline (seals top seam completely while keeping front V open!)
+            {"region": "front", "count": 14, "length": 0.24, "length_jitter": 0.14, "lift": 0.24, "gravity": 1.25, "sweep_z": -0.75, "flare_out": 0.14, "wave_amp": 0.002, "width": 0.052, "tip_taper": 0.97, "card_col": 0},
+            # 3 signature sharp center-right eye bangs (framing right brow/eye without covering nose or left eye)
+            {"region": "front", "count": 5, "max_abs_x": 0.035, "length": 0.18, "length_jitter": 0.15, "lift": 0.18, "gravity": 1.40, "sweep_z": 0.12, "abs_sweep_x": -0.20, "flare_out": 0.04, "wave_amp": 0.002, "width": 0.034, "tip_taper": 0.98, "card_col": 0},
+            # Bold radial anime crown spikes (matching the spiky halo in the wig & anime refs)
+            {"region": "top", "count": 16, "length": 0.14, "length_jitter": 0.18, "lift": 1.25, "gravity": 0.02, "sweep_z": -0.45, "flare_out": 0.45, "wave_amp": 0.002, "width": 0.040, "tip_taper": 0.98, "card_col": 0},
+            {"region": "crown", "count": 14, "length": 0.17, "length_jitter": 0.18, "lift": 1.05, "gravity": 0.18, "sweep_z": -0.65, "flare_out": 0.50, "wave_amp": 0.002, "width": 0.044, "tip_taper": 0.98, "card_col": 0},
+            # Mid-tier jagged sawtooth spikes radiating down the sides & back
+            {"region": "crown", "count": 18, "length": 0.34, "length_jitter": 0.18, "lift": 0.38, "gravity": 1.20, "sweep_z": -0.58, "flare_out": 0.45, "wave_amp": 0.003, "width": 0.054, "tip_taper": 0.98, "card_col": 0},
+            {"region": "left_side", "count": 10, "length": 0.24, "length_jitter": 0.16, "lift": 0.35, "gravity": 1.22, "sweep_z": -0.25, "flare_out": 0.48, "wave_amp": 0.002, "width": 0.046, "tip_taper": 0.98, "card_col": 0},
+            {"region": "right_side", "count": 10, "length": 0.24, "length_jitter": 0.16, "lift": 0.35, "gravity": 1.22, "sweep_z": -0.25, "flare_out": 0.48, "wave_amp": 0.002, "width": 0.046, "tip_taper": 0.98, "card_col": 0},
         ],
     },
 }
