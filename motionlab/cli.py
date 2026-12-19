@@ -336,6 +336,20 @@ def cmd_auto(a):
     )
 
 
+def cmd_hair(a):
+    from . import hair
+    rgb = tuple(int(c) for c in a.color.split(',')) if a.color else None
+    _, meta = hair.generate_hair(
+        a.out, preset=a.preset, race=a.race, recipe_path=a.recipe,
+        color_rgb=rgb, kenshi_dir=a.kenshi_dir, seed=a.seed, preview_png=a.preview,
+    )
+    print(
+        'wrote %s (%s on %s: %d strands, %d verts, %d tris, %d LEAF chains)'
+        % (meta['out'], meta['preset'], meta['race'], meta['strands'],
+           meta['verts'], meta['tris'], meta['leaf_physics_chains'])
+    )
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='motionlab', description="PZA's Kenshi Motion Lab: rig and animate models from code")
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -488,11 +502,23 @@ def main(argv=None):
     rf2.add_argument('--iters', type=int, default=10)
     rf2.add_argument('--preview', help='optional side-by-side comparison PNG path')
 
+    hr = sub.add_parser('hair', help='8-region HairGPT-style Kenshi hair card generator (.glb + RGBA/normal atlas)')
+    hr.add_argument('-o', '--out', required=True, help='output rigged hair .glb')
+    hr.add_argument('--preset', default='ronin_ponytail',
+                    choices=('ronin_ponytail', 'wavy_bob', 'wasteland_mohawk', 'long_waves', 'curly_crown'))
+    hr.add_argument('--race', default='human_male',
+                    choices=('human_male', 'human_female', 'shek_male', 'shek_female'))
+    hr.add_argument('--recipe', help='optional JSON recipe overriding global or per-region parameters')
+    hr.add_argument('--color', help='optional RGB hair tint, e.g. "42,34,30"')
+    hr.add_argument('--seed', type=int, default=42)
+    hr.add_argument('--kenshi-dir', dest='kenshi_dir')
+    hr.add_argument('--preview', help='optional 3-angle close-up preview PNG path')
+
     a = ap.parse_args(argv)
     {'rig': cmd_rig, 'export': cmd_export, 'decimate': cmd_decimate, 'sequence': cmd_sequence,
      'view': cmd_view, 'info': cmd_info, 'studio': cmd_studio, 'analyze': cmd_analyze,
      'synthesize': cmd_synthesize, 'refine': cmd_refine, 'retarget': cmd_retarget,
-     'interact': cmd_interact, 'auto': cmd_auto, 'refit': cmd_refit}[a.cmd](a)
+     'interact': cmd_interact, 'auto': cmd_auto, 'refit': cmd_refit, 'hair': cmd_hair}[a.cmd](a)
 
 
 if __name__ == '__main__':
