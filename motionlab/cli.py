@@ -505,7 +505,7 @@ def main(argv=None):
     hr = sub.add_parser('hair', help='8-region HairGPT-style Kenshi hair card generator (.glb + RGBA/normal atlas)')
     hr.add_argument('-o', '--out', required=True, help='output rigged hair .glb')
     hr.add_argument('--preset', default='ronin_ponytail',
-                    choices=('ronin_ponytail', 'wavy_bob', 'wasteland_mohawk', 'long_waves', 'curly_crown'))
+                    choices=('ronin_ponytail', 'wavy_bob', 'wasteland_mohawk', 'long_waves', 'curly_crown', 'madara_mane'))
     hr.add_argument('--race', default='human_male',
                     choices=('human_male', 'human_female', 'shek_male', 'shek_female'))
     hr.add_argument('--recipe', help='optional JSON recipe overriding global or per-region parameters')

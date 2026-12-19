@@ -223,8 +223,12 @@ def grow_guide_strands(scalp, recipe, seed=42):
     strands = []
     reg_cfgs = recipe.get("regions", {})
 
-    for reg_name in SCALP_REGIONS:
-        rc = reg_cfgs.get(reg_name, {})
+    # Build ordered list of (reg_name, rc) tasks: base 8 regions + optional extra_layers (e.g. crown spikes / tiered mane)
+    tasks = [(rn, reg_cfgs.get(rn, {})) for rn in SCALP_REGIONS]
+    for el in recipe.get("extra_layers", []):
+        tasks.append((el["region"], el))
+
+    for reg_name, rc in tasks:
         count = int(rc.get("count", 0))
         if count <= 0:
             continue
@@ -247,12 +251,16 @@ def grow_guide_strands(scalp, recipe, seed=42):
         gravity = float(rc.get("gravity", 0.85))
         sweep_z = float(rc.get("sweep_z", -0.25))  # negative = sweep back toward nape
         sweep_x = float(rc.get("sweep_x", 0.0))
+        abs_sweep_x = float(rc.get("abs_sweep_x", 0.0))  # signed world-X sweep (for asymmetric bangs)
+        flare_out = float(rc.get("flare_out", 0.0))  # outward radial mane flare
         gather_w = float(rc.get("gather", 0.0))
         wave_amp = float(rc.get("wave_amp", 0.008))
         wave_freq = float(rc.get("wave_freq", 1.5))
         curl_amp = float(rc.get("curl_amp", 0.0))
         curl_freq = float(rc.get("curl_freq", 3.5))
         width = float(rc.get("width", 0.032))
+        tip_taper = float(rc.get("tip_taper", global_cfg.get("tip_taper", 0.62)))
+        arch_scale = float(rc.get("arch_scale", global_cfg.get("arch_scale", 0.18)))
         card_col = int(rc.get("card_col", 0))
 
         for i in range(len(roots)):
@@ -276,8 +284,14 @@ def grow_guide_strands(scalp, recipe, seed=42):
                 f_grav = (0.35 + 0.65 * t) * gravity * np.array([0.0, -1.0, 0.0])
                 reg_part = part_strength if reg_name in ("front", "top") else 0.0
                 f_part = max(0.0, 1.0 - 2.4 * t) * reg_part * np.array([side_sign, 0.0, 0.0])
-                f_sweep = max(0.25, 1.0 - 0.65 * t) * np.array([sweep_x * side_sign, 0.0, sweep_z])
-                flow = f_lift + f_grav + f_part + f_sweep
+                f_sweep = max(0.25, 1.0 - 0.65 * t) * np.array([sweep_x * side_sign + abs_sweep_x, 0.0, sweep_z])
+                if flare_out > 1e-5:
+                    horiz = np.array([pts[s - 1, 0] - sc[0], 0.0, pts[s - 1, 2] - sc[2]])
+                    hl = float(np.linalg.norm(horiz))
+                    f_flare = (flare_out * (0.35 + 0.65 * t)) * (horiz / max(hl, 1e-4))
+                else:
+                    f_flare = np.zeros(3)
+                flow = f_lift + f_grav + f_part + f_sweep + f_flare
 
                 if gather_pt is not None and gather_w > 0.0:
                     to_g = gather_pt - pts[s - 1]
@@ -316,6 +330,8 @@ def grow_guide_strands(scalp, recipe, seed=42):
             strands.append({
                 "pts": pts,
                 "width": width * float(rng.uniform(0.85, 1.18)),
+                "tip_taper": tip_taper,
+                "arch_scale": arch_scale,
                 "region": reg_name,
                 "card_col": card_col,
             })
@@ -474,9 +490,11 @@ def strands_to_hair_cards(strands, body, scalp, atlas_rgb=None):
         out_n = _unit(np.cross(side, T))
 
         ts = np.linspace(0.0, 1.0, M)
+        tip_taper = float(st.get("tip_taper", 0.62))
+        arch_scale = float(st.get("arch_scale", 0.18))
         # 3-vertex arched cross-section (left, raised center ridge, right) -> volumetric from all angles
-        w_prof = w_base * (0.78 + 0.32 * np.sin(ts * np.pi * 0.78)) * (1.0 - 0.62 * ts ** 2.2)
-        arch = w_prof * 0.18
+        w_prof = w_base * (0.82 + 0.28 * np.sin(ts * np.pi * 0.72)) * np.maximum(0.03, 1.0 - tip_taper * ts ** 1.85)
+        arch = w_prof * arch_scale
 
         V_card = np.zeros((M * 3, 3), dtype=np.float32)
         UV_card = np.zeros((M * 3, 2), dtype=np.float32)
@@ -628,6 +646,38 @@ HAIR_PRESETS = {
             "right_temple": {"count": 6, "length": 0.11, "lift": 0.55, "gravity": 0.75, "sweep_z": 0.08, "curl_amp": 0.012, "curl_freq": 3.0, "width": 0.026, "card_col": 2},
         },
     },
+    "madara_mane": {
+        "description": "Wild spiky blue-black Uchiha mane: asymmetric right-eye-covering bangs, sunburst crown spikes, and massive layered spiky back mane",
+        "color_rgb": [22, 24, 30],
+        "global": {
+            "part_x": -0.008,
+            "part_strength": 0.62,
+            "tip_taper": 0.96,
+            "arch_scale": 0.28,
+            "segments": 10,
+        },
+        "regions": {
+            "front": {"count": 18, "length": 0.22, "length_jitter": 0.16, "lift": 0.30, "gravity": 1.25, "sweep_z": 0.05, "abs_sweep_x": -0.06, "flare_out": 0.16, "wave_amp": 0.004, "width": 0.036, "card_col": 0},
+            "top": {"count": 32, "length": 0.34, "length_jitter": 0.18, "lift": 0.38, "gravity": 1.28, "sweep_z": -0.35, "flare_out": 0.35, "wave_amp": 0.005, "width": 0.048, "card_col": 0},
+            "crown": {"count": 34, "length": 0.56, "length_jitter": 0.16, "lift": 0.32, "gravity": 1.32, "sweep_z": -0.38, "flare_out": 0.38, "wave_amp": 0.007, "wave_freq": 1.2, "width": 0.056, "card_col": 0},
+            "nape": {"count": 26, "length": 0.48, "length_jitter": 0.16, "lift": 0.22, "gravity": 1.35, "sweep_z": -0.30, "flare_out": 0.28, "wave_amp": 0.006, "wave_freq": 1.1, "width": 0.050, "card_col": 1},
+            "left_side": {"count": 22, "length": 0.40, "length_jitter": 0.18, "lift": 0.28, "gravity": 1.30, "sweep_z": -0.26, "flare_out": 0.38, "wave_amp": 0.005, "width": 0.048, "card_col": 1},
+            "right_side": {"count": 22, "length": 0.40, "length_jitter": 0.18, "lift": 0.28, "gravity": 1.30, "sweep_z": -0.26, "flare_out": 0.38, "wave_amp": 0.005, "width": 0.048, "card_col": 1},
+            "left_temple": {"count": 7, "length": 0.23, "length_jitter": 0.14, "lift": 0.16, "gravity": 1.35, "sweep_z": 0.06, "flare_out": 0.08, "wave_amp": 0.004, "width": 0.032, "card_col": 1},
+            "right_temple": {"count": 9, "length": 0.25, "length_jitter": 0.14, "lift": 0.16, "gravity": 1.35, "sweep_z": 0.10, "abs_sweep_x": -0.06, "flare_out": 0.08, "wave_amp": 0.004, "width": 0.036, "card_col": 1},
+        },
+        "extra_layers": [
+            # Dense crown/parting root-fill bridge so zero scalp peeks through the top part
+            {"region": "top", "count": 14, "max_abs_x": 0.040, "length": 0.22, "length_jitter": 0.15, "lift": 0.22, "gravity": 1.35, "sweep_z": -0.25, "flare_out": 0.20, "wave_amp": 0.003, "width": 0.052, "tip_taper": 0.94, "card_col": 0},
+            # Iconic upturned spiky crown sunburst
+            {"region": "top", "count": 16, "length": 0.14, "length_jitter": 0.22, "lift": 1.45, "gravity": -0.12, "sweep_z": -0.28, "flare_out": 0.48, "wave_amp": 0.003, "width": 0.034, "tip_taper": 0.97, "card_col": 1},
+            {"region": "crown", "count": 12, "length": 0.16, "length_jitter": 0.20, "lift": 1.30, "gravity": 0.10, "sweep_z": -0.50, "flare_out": 0.58, "wave_amp": 0.003, "width": 0.036, "tip_taper": 0.97, "card_col": 1},
+            # Mid-tier jagged flared side/back mane spikes (layered silhouette down shoulders & back)
+            {"region": "crown", "count": 16, "length": 0.34, "length_jitter": 0.22, "lift": 0.48, "gravity": 1.05, "sweep_z": -0.50, "flare_out": 0.62, "wave_amp": 0.005, "width": 0.046, "tip_taper": 0.96, "card_col": 1},
+            {"region": "left_side", "count": 10, "length": 0.26, "length_jitter": 0.20, "lift": 0.45, "gravity": 1.08, "sweep_z": -0.28, "flare_out": 0.60, "wave_amp": 0.004, "width": 0.038, "tip_taper": 0.96, "card_col": 2},
+            {"region": "right_side", "count": 10, "length": 0.26, "length_jitter": 0.20, "lift": 0.45, "gravity": 1.08, "sweep_z": -0.28, "flare_out": 0.60, "wave_amp": 0.004, "width": 0.038, "tip_taper": 0.96, "card_col": 2},
+        ],
+    },
 }
 
 
@@ -636,10 +686,9 @@ def render_hair_preview(body, hair_model, scalp, out_png, title=""):
     from PIL import Image, ImageDraw
     from . import render
 
-    # Build combined upper-body + hair mesh using a 2-half texture atlas:
-    # left half (u in [0, 0.5)) = warm skin clay, right half (u in [0.5, 1.0]) = hair card atlas
-    y_cut = scalp["y_bot"] - 0.24
-    # Keep only upper body triangles for crisp head/shoulders close-up
+    # Auto-fit upper-body crop & camera distance so long hairstyles (e.g. Madara mane) fit completely
+    hair_y_min = float(hair_model.verts[:, 1].min())
+    y_cut = min(scalp["y_bot"] - 0.24, hair_y_min - 0.10)
     b_keep = np.all(body.verts[body.tris, 1] >= y_cut, axis=1)
     b_tris = body.tris[b_keep].astype(np.int32)
 
@@ -661,12 +710,14 @@ def render_hair_preview(body, hair_model, scalp, out_png, title=""):
     vis.uvs = np.vstack([uv_b, uv_h])
     vis.texture = {"image": comb_tex, "factor": (1.0, 1.0, 1.0, 1.0)}
 
+    hair_h = max(0.32, float(hair_model.verts[:, 1].max()) - hair_y_min)
     centre = scalp["skull_center"].copy()
-    centre[1] -= 0.03
+    centre[1] = 0.5 * (float(hair_model.verts[:, 1].max()) + min(scalp["y_bot"] - 0.05, hair_y_min))
+    dist = max(0.82, 1.95 * hair_h)
     views = [("Front 3/4", 32.0, 8.0), ("Side Profile", 92.0, 6.0), ("Back 3/4", 152.0, 10.0)]
     panels = []
     for label, yaw, pitch in views:
-        cam = render.Camera(centre, yaw_deg=yaw, pitch_deg=pitch, dist=0.82, fov_deg=34.0, size=(360, 420))
+        cam = render.Camera(centre, yaw_deg=yaw, pitch_deg=pitch, dist=dist, fov_deg=34.0, size=(360, 420))
         im = render.Renderer(vis, cam).frame(vis.verts, ground_y=y_cut - 0.15, shadow=False, grid=False)
         dr = ImageDraw.Draw(im)
         dr.rectangle([8, 8, 250, 32], fill=(20, 20, 24))
