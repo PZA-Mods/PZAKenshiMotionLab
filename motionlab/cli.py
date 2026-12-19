@@ -266,6 +266,31 @@ def cmd_retarget(a):
         a.out, a.mode, rep['scale'], rep['loss_start'], rep['loss_end']))
 
 
+def cmd_refit(a):
+    from . import refit
+    under = [u.strip() for u in (a.under_layer or []) if u.strip()]
+    _, rep = refit.refit_garment(
+        garment_path=a.garment,
+        out_path=a.out,
+        src_race=a.src_race,
+        tgt_race=a.tgt_race,
+        src_mesh=a.src_mesh,
+        src_skel=a.src_skel,
+        tgt_mesh=a.tgt_mesh,
+        tgt_skel=a.tgt_skel,
+        under_layers=under,
+        kenshi_dir=a.kenshi_dir,
+        eps_m=a.eps_m,
+        iters=a.iters,
+        preview_png=a.preview,
+    )
+    m = rep['metrics']
+    print('wrote %s (%s -> %s: pen_verts %d -> %d, worst %.4fm -> %.4fm, lap_drift=%.2fmm)' % (
+        a.out, rep['src_race'], rep['tgt_race'],
+        m['pen_verts_before'], m['pen_verts_after'],
+        m['worst_clearance_before_m'], m['worst_clearance_after_m'], m['laplacian_drift_mm']))
+
+
 def cmd_interact(a):
     from . import bake, gltf, mathx as mx, mochi
     m, clip = _clip_from_glb(a.model, a.clip, fps=a.fps)
@@ -447,11 +472,27 @@ def main(argv=None):
     au.add_argument('--grip', choices=('relaxed', 'fist', 'cig', '1h', '2h'),
                     help='apply wrist alignment preset (+ 2-bone off-hand hilt IK lock for 2h)')
 
+    rf2 = sub.add_parser('refit', help='LoBoFit garment refitting via Local Bone Mapping Blending across Kenshi races')
+    rf2.add_argument('garment', help='source garment .mesh or .glb')
+    rf2.add_argument('-o', '--out', required=True, help='output refitted .glb')
+    rf2.add_argument('--src-race', default='human_male', dest='src_race',
+                     choices=('human_male', 'human_female', 'shek_male', 'shek_female', 'hive_worker', 'skeleton'))
+    rf2.add_argument('--tgt-race', default='shek_male', dest='tgt_race',
+                     choices=('human_male', 'human_female', 'shek_male', 'shek_female', 'hive_worker', 'skeleton'))
+    rf2.add_argument('--src-mesh', dest='src_mesh'); rf2.add_argument('--src-skel', dest='src_skel')
+    rf2.add_argument('--tgt-mesh', dest='tgt_mesh'); rf2.add_argument('--tgt-skel', dest='tgt_skel')
+    rf2.add_argument('--under-layer', action='append', dest='under_layer',
+                     help='optional inner garment .mesh/.glb for multi-layer collision resolution (repeatable)')
+    rf2.add_argument('--kenshi-dir', dest='kenshi_dir')
+    rf2.add_argument('--eps-m', type=float, default=0.008, dest='eps_m')
+    rf2.add_argument('--iters', type=int, default=10)
+    rf2.add_argument('--preview', help='optional side-by-side comparison PNG path')
+
     a = ap.parse_args(argv)
     {'rig': cmd_rig, 'export': cmd_export, 'decimate': cmd_decimate, 'sequence': cmd_sequence,
      'view': cmd_view, 'info': cmd_info, 'studio': cmd_studio, 'analyze': cmd_analyze,
      'synthesize': cmd_synthesize, 'refine': cmd_refine, 'retarget': cmd_retarget,
-     'interact': cmd_interact, 'auto': cmd_auto}[a.cmd](a)
+     'interact': cmd_interact, 'auto': cmd_auto, 'refit': cmd_refit}[a.cmd](a)
 
 
 if __name__ == '__main__':
