@@ -29,7 +29,7 @@ M_MESH_BOUNDS = 0x9000
 MESH_VERSION = '[MeshSerializer_v1.8]'
 SKEL_VERSION = '[Serializer_v1.80]'
 DEFAULT_MATERIAL = 'Character'
-VERTEX_SIZE = 48  # pos(12) + normal(12) + uv(8) + tangent(16)
+VERTEX_SIZE = 60  # pos(12) + normal(12) + uv(8) + tangent(16) + binormal(12) (F77)
 
 
 class AssetExportError(ValueError):
@@ -134,15 +134,17 @@ def write_ogre_mesh(model, skel_name, path, material_name=None, units=KENSHI_UNI
         sb += struct.pack('<IB', len(idx_flat), 1 if wide else 0)
         sb += idx_flat.astype('<u4' if wide else '<u2').tobytes()
 
-        # M_GEOMETRY
+        # M_GEOMETRY (includes BINORMAL semantic 8 for Kenshi Character/armour shader F77)
+        Bins = (np.cross(Tans[:, :3], Ns) * Tans[:, 3:4]).astype(np.float32)
         decl = bytearray()
-        for typ, sem, off in ((2, 1, 0), (2, 4, 12), (1, 7, 24), (3, 9, 32)):
+        for typ, sem, off in ((2, 1, 0), (2, 4, 12), (1, 7, 24), (3, 9, 32), (2, 8, 48)):
             decl += _chunk(M_GEOMETRY_VERTEX_ELEMENT, struct.pack('<HHHHH', 0, typ, sem, off, 0))
-        vbuf_arr = np.empty((nv, 12), dtype='<f4')
+        vbuf_arr = np.empty((nv, 15), dtype='<f4')
         vbuf_arr[:, 0:3] = Vs
         vbuf_arr[:, 3:6] = Ns
         vbuf_arr[:, 6:8] = UVs
         vbuf_arr[:, 8:12] = Tans
+        vbuf_arr[:, 12:15] = Bins
         vbuf = _chunk(M_GEOMETRY_VERTEX_BUFFER, struct.pack('<HH', 0, VERTEX_SIZE) + _chunk(M_GEOMETRY_VERTEX_BUFFER_DATA, vbuf_arr.tobytes()))
         geom = struct.pack('<I', nv) + _chunk(M_GEOMETRY_VERTEX_DECLARATION, bytes(decl)) + vbuf
         sb += _chunk(M_GEOMETRY, geom)
