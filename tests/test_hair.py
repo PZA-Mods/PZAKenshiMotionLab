@@ -54,6 +54,17 @@ class TestHairGenerator(unittest.TestCase):
             wsum = np.sum(m.weights, axis=1)
             self.assertTrue(np.allclose(wsum, 1.0, atol=1e-4))
 
+    def test_regressions_no_zipper_and_f77_binormal(self):
+        from motionlab import asset_export
+        # F77: Kenshi Character/armour shader requires BINORMAL (60-byte vertex stride)
+        self.assertEqual(asset_export.VERTEX_SIZE, 60)
+        # Every preset must keep scalp under-cap enabled (prevents bald parting seams)
+        for name, cfg in hair.HAIR_PRESETS.items():
+            g = cfg.get("global", {})
+            self.assertTrue(g.get("scalp_cap", True), f"{name} disabled scalp_cap")
+        # Madara mane must not use aggressive crown parting that exposes a top zipper
+        self.assertLessEqual(hair.HAIR_PRESETS["madara_mane"]["global"].get("part_strength", 0.0), 0.25)
+
 
 if __name__ == "__main__":
     unittest.main()
