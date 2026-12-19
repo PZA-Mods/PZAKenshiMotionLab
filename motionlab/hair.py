@@ -127,12 +127,50 @@ def extract_scalp_regions(body):
     return {
         "col_V": col_V,
         "col_N": col_N,
+        "head_mask": head_mask,
+        "scalp_vert_mask": _full_scalp_mask(len(V), head_mask, scalp_mask),
         "skull_center": skull_center,
         "skull_radius": skull_radius,
         "y_top": y_top,
         "y_bot": y_bot,
         "regions": regions,
     }
+
+
+def _full_scalp_mask(n_verts, head_mask, scalp_mask):
+    out = np.zeros(n_verts, dtype=bool)
+    out[np.nonzero(head_mask)[0][scalp_mask]] = True
+    return out
+
+
+def _build_scalp_cap(body, scalp, offset_m=0.0035, max_abs_x=None):
+    """Build a tight hair-colored scalp under-cap (standard in game hair assets) so parting seams
+    and moving LEAF hair cards never expose bare skull skin underneath."""
+    sk = body.skeleton
+    hi = sk.names.index("Bip01 Head")
+    sm = scalp["scalp_vert_mask"].copy()
+    if max_abs_x is not None:
+        sc_x = float(scalp["skull_center"][0])
+        sm &= np.abs(body.verts[:, 0] - sc_x) <= float(max_abs_x)
+    tri_ok = np.all(sm[body.tris], axis=1)
+    if not np.any(tri_ok):
+        return None
+    sub_tris = body.tris[tri_ok]
+    used = np.unique(sub_tris)
+    remap = np.full(len(body.verts), -1, dtype=np.int32)
+    remap[used] = np.arange(len(used), dtype=np.int32)
+
+    V_all = np.asarray(body.verts, dtype=np.float64)
+    N_all = compute_vertex_normals(V_all, body.tris)
+    cap_V = (V_all[used] + N_all[used] * float(offset_m)).astype(np.float32)
+    cap_T = remap[sub_tris].astype(np.int32)
+    # Map UVs into the solid dark root band of column 0 of the hair card atlas
+    cap_UV = np.full((len(used), 2), [0.125, 0.14], dtype=np.float32)
+    cap_J = np.zeros((len(used), 4), dtype=np.uint16)
+    cap_J[:, 0] = hi
+    cap_W = np.zeros((len(used), 4), dtype=np.float32)
+    cap_W[:, 0] = 1.0
+    return cap_V, cap_T, cap_UV, cap_J, cap_W
 
 
 def _fps_sample(V, N, count, rng):
@@ -457,9 +495,10 @@ def generate_hair_card_atlas(out_rgba_png, out_normal_png=None, size=512, base_r
     return albedo, alpha
 
 
-def strands_to_hair_cards(strands, body, scalp, atlas_rgb=None):
+def strands_to_hair_cards(strands, body, scalp, atlas_rgb=None, scalp_cap=True, cap_max_abs_x=None):
     """Extrude guide strands into layered arched V-profile Kenshi hair cards rigged to Bip01 Head
-    (with smooth Neck/Spine2 falloff on long lower tips). Returns a MotionLab Model."""
+    (with smooth Neck/Spine2 falloff on long lower tips), plus an optional tight scalp under-cap
+    so parting seams never expose bare skull skin. Returns a MotionLab Model."""
     sk = body.skeleton
     hi = sk.names.index("Bip01 Head")
     ni = sk.names.index("Bip01 Neck") if "Bip01 Neck" in sk.names else hi
@@ -471,6 +510,17 @@ def strands_to_hair_cards(strands, body, scalp, atlas_rgb=None):
     all_J, all_W = [], []
     leaf_chains = []
     voff = 0
+
+    if scalp_cap:
+        cap = _build_scalp_cap(body, scalp, offset_m=0.0035, max_abs_x=cap_max_abs_x)
+        if cap is not None:
+            cV, cT, cUV, cJ, cW = cap
+            all_V.append(cV)
+            all_T.append(cT)
+            all_UV.append(cUV)
+            all_J.append(cJ)
+            all_W.append(cW)
+            voff += len(cV)
 
     for st in strands:
         pts = st["pts"]
@@ -604,7 +654,7 @@ HAIR_PRESETS = {
     "wasteland_mohawk": {
         "description": "Shaved sides/temples with a tall swept punk crest from forehead to nape",
         "color_rgb": [28, 26, 26],
-        "global": {"part_x": 0.0, "part_strength": 0.0, "segments": 8},
+        "global": {"part_x": 0.0, "part_strength": 0.0, "segments": 8, "scalp_cap": True, "cap_max_abs_x": 0.032},
         "regions": {
             "front": {"count": 18, "max_abs_x": 0.030, "length": 0.13, "lift": 1.40, "gravity": -0.35, "sweep_z": -0.30, "wave_amp": 0.004, "width": 0.028, "card_col": 2},
             "top": {"count": 30, "max_abs_x": 0.030, "length": 0.15, "lift": 1.45, "gravity": -0.45, "sweep_z": -0.25, "wave_amp": 0.005, "width": 0.030, "card_col": 1},
@@ -773,7 +823,12 @@ def generate_hair(
     normal_png = stem + "_normal.png"
     albedo, _ = generate_hair_card_atlas(atlas_png, normal_png, size=512, base_rgb=rgb, seed=seed)
 
-    hair_m, leaf_chains = strands_to_hair_cards(strands, body, scalp, atlas_rgb=albedo)
+    gcfg = recipe.get("global", {})
+    hair_m, leaf_chains = strands_to_hair_cards(
+        strands, body, scalp, atlas_rgb=albedo,
+        scalp_cap=bool(gcfg.get("scalp_cap", True)),
+        cap_max_abs_x=gcfg.get("cap_max_abs_x"),
+    )
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     gltf.write_glb(out_path, hair_m, [])
 
