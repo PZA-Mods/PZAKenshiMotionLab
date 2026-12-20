@@ -97,8 +97,10 @@ def extract(path, fps=30):
     ank_r = float(g0['r_foot'][1] - ground) / H
     mid_stride_rest = abs(ank_l - ank_r) > 0.04
     if mid_stride_rest:
-        flat_foot = _frame(pel0[:, 0], np.array([0.0, 0.0, 1.0], dtype=np.float64))
-        feet0 = {'l': flat_foot, 'r': flat_foot}
+        # Use the grounded foot's rest frame (preserves the natural ankle-to-toe downward pitch
+        # so flat-on-floor stance maps to 0 deg pitch instead of pitching toes -30 deg downward!)
+        g_side = 'r' if ank_r <= ank_l else 'l'
+        feet0 = {'l': feet0[g_side], 'r': feet0[g_side]}
     W0 = sk.world(sample_read_clip(sk, clip, 0.0)); o = al(P(W0, 'hips')); o[1] = 0.0
     ts = np.arange(0.0, length + 1e-9, 1.0 / fps)
     cur = {k: [] for k in ('pelvis', 'q_pel', 'q_chest', 'q_head')}
