@@ -49,6 +49,11 @@ RIGS = {
                'r_thigh': ['Bip01 R Thigh'], 'r_knee': ['Bip01 R Calf'], 'r_foot': ['Bip01 R Foot'], 'r_toe': ['Bip01 R Toe0'],
                'l_clavicle': ['Bip01 L Clavicle'], 'l_shoulder': ['Bip01 L UpperArm'], 'l_elbow': ['Bip01 L Forearm'], 'l_hand': ['Bip01 L Hand'],
                'r_clavicle': ['Bip01 R Clavicle'], 'r_shoulder': ['Bip01 R UpperArm'], 'r_elbow': ['Bip01 R Forearm'], 'r_hand': ['Bip01 R Hand']},
+    'bandai': {'hips': ['Hips'], 'spine': ['Spine'], 'chest': ['Chest'], 'neck': ['Neck'], 'head': ['Head'],
+               'l_thigh': ['UpperLeg_L'], 'l_knee': ['LowerLeg_L'], 'l_foot': ['Foot_L'], 'l_toe': ['Toes_L'],
+               'r_thigh': ['UpperLeg_R'], 'r_knee': ['LowerLeg_R'], 'r_foot': ['Foot_R'], 'r_toe': ['Toes_R'],
+               'l_clavicle': ['Shoulder_L'], 'l_shoulder': ['UpperArm_L'], 'l_elbow': ['LowerArm_L'], 'l_hand': ['Hand_L'],
+               'r_clavicle': ['Shoulder_R'], 'r_shoulder': ['UpperArm_R'], 'r_elbow': ['LowerArm_R'], 'r_hand': ['Hand_R']},
 }
 
 

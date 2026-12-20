@@ -150,6 +150,12 @@ vk.smpl_pt_to_ref_glb(pt, ref_glb, fps=30.0)
             raise RuntimeError(f"GVHMR video ingest failed (exit {r.returncode})")
         return os.path.join(out_dir, f"{name}_ref.glb"), "video_gvhmr"
 
+    if ext == ".bvh":
+        from . import bvh
+        ref_glb = os.path.join(out_dir, f"{name}_ref.glb")
+        bvh.bvh_to_ref_glb(src_path, ref_glb, clip_name=name)
+        return ref_glb, "bvh"
+
     if ext == ".hkx":
         hkx_dir = os.path.join(root, "out", "hkx_tools")
         hkx_py = os.path.join(hkx_dir, ".venv", "Scripts", "python.exe")
