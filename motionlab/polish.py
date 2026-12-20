@@ -343,8 +343,8 @@ def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0
                 if dist_sh <= (lu + lv) * 0.98:
                     # Blend target with current hand pos using lock_weight
                     t_blend = (1.0 - lock_weight) * p_ha + lock_weight * target
-                    # Keep natural current elbow bend direction as pole hint
-                    pole = p_el - 0.5 * (p_sh + p_ha)
+                    # Keep natural current elbow bend direction with gentle downward bias so elbow never chicken-wings above wrist
+                    pole = (p_el - 0.5 * (p_sh + p_ha)) + np.array([0.0, -0.15, 0.0], dtype=np.float64)
                     R_sh, R_el = _solve_2bone_arm(p_sh, p_el, p_ha, t_blend, pole)
                     R_sh_p = W[sk.parents[l_sh]][:3, :3] if sk.parents[l_sh] >= 0 else np.eye(3)
                     new_sh_q = mx.norm(mx.m3_to_q(R_sh_p.T @ (R_sh @ W[l_sh][:3, :3])))
