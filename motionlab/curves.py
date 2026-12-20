@@ -198,8 +198,10 @@ def curve_clip(drv, cur, name, note='retargeted from a reference clip'):
     )
     u_leg_ratio = leg_len_u / max(Hu, 1e-6)
     ref_leg_ratio = float(cur.get('leg_ratio', u_leg_ratio))
-    leg_scale = min(1.0, (u_leg_ratio / max(ref_leg_ratio, 1e-6)) * 0.96) if ref_leg_ratio > u_leg_ratio else 1.0
-    H_eff = Hu * leg_scale
+    leg_scale = min(1.0, (u_leg_ratio / max(ref_leg_ratio, 1e-6)) * 0.99) if ref_leg_ratio > u_leg_ratio else 1.0
+    H_stride = Hu * leg_scale
+    # Keep pelvis at upright standing height (only gentle 2% cushion so knees don't lock straight at 0 deg)
+    H_vert = Hu * min(1.0, max(0.975, leg_scale))
     side = lambda e: e['side'].lower()
     ankle = {e['name']: float(drv.rest_tip[e['name']][1]) for e, c in drv.legs}
 
@@ -225,7 +227,7 @@ def curve_clip(drv, cur, name, note='retargeted from a reference clip'):
     def fn(t, T):
         p = _at(cur, 'pelvis', t)
         qp = _at(cur, 'q_pel', t); qc = _at(cur, 'q_chest', t); qh = _at(cur, 'q_head', t)
-        sp = {'root_offset': (p[0] * H_eff, g0 + p[1] * H_eff - P0[1], p[2] * H_eff), 'root_rot': qp,
+        sp = {'root_offset': (p[0] * H_stride, g0 + p[1] * H_vert - P0[1], p[2] * H_stride), 'root_rot': qp,
               'body_rot': mx.norm(mx.q_mul(mx.q_conj(qp), qc)), 'head_rot': mx.norm(mx.q_mul(mx.q_conj(qc), qh)),
               'knee_floor': 0.035 * Hu, 'body_floor': 0.03 * Hu, 'feet': {'_stance': set()},
               'leg_bend': {}, 'foot_delta': {}, 'hand_floor': 0.03 * Hu}
@@ -233,9 +235,9 @@ def curve_clip(drv, cur, name, note='retargeted from a reference clip'):
             s = side(e); f = _at(cur, s + '_foot', t)
             # our own foot spacing at rest, plus the reference foot's movement away from ITS rest place
             ours = drv.rest_tip[e['name']] - P0; ref = cur['foot_rest'][s]
-            sp['feet'][e['name']] = np.array([P0[0] + ours[0] + (f[0] - ref[0]) * H_eff,
-                                              ankle[e['name']] + (f[1] - cur['ankle'][s]) * H_eff,
-                                              P0[2] + ours[2] + (f[2] - ref[2]) * H_eff])
+            sp['feet'][e['name']] = np.array([P0[0] + ours[0] + (f[0] - ref[0]) * H_stride,
+                                              ankle[e['name']] + (f[1] - cur['ankle'][s]) * H_vert,
+                                              P0[2] + ours[2] + (f[2] - ref[2]) * H_stride])
             sp['leg_bend'][e['name']] = _at(cur, s + '_knee', t)
             sp['foot_delta'][e['name']] = _at(cur, s + '_q_foot', t)
         if use_arm_rot:
