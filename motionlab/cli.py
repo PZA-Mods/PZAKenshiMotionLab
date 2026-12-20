@@ -333,6 +333,7 @@ def cmd_auto(a):
         moving_cam=a.moving_cam, strict_conf=a.strict_conf, mirror=a.mirror,
         make_gif=not a.no_gif, skip_footskate=a.no_footskate, skip_masked_spans=a.no_masked_spans,
         weapon=a.weapon, blend_idle=a.blend_idle, idle_pose=a.idle_pose, loop=a.loop, grip=a.grip,
+        lock_stance_legs=a.lock_stance_legs,
     )
 
 
@@ -485,6 +486,8 @@ def main(argv=None):
                     help='close start-to-end rotational/vertical seam for seamless cyclic looping')
     au.add_argument('--grip', choices=('relaxed', 'fist', 'cig', '1h', '2h'),
                     help='apply wrist alignment preset (+ 2-bone off-hand hilt IK lock for 2h)')
+    au.add_argument('--lock-stance-legs', action='store_true', dest='lock_stance_legs',
+                    help='stabilize lower-body leg joints to a planted standing stance (for upper-body idles)')
 
     rf2 = sub.add_parser('refit', help='LoBoFit garment refitting via Local Bone Mapping Blending across Kenshi races')
     rf2.add_argument('garment', help='source garment .mesh or .glb')

@@ -166,7 +166,7 @@ vk.smpl_pt_to_ref_glb(pt, ref_glb, fps=30.0)
     return src_path, "direct"
 
 
-def _orient_and_ground_clip(clip, sk, auto_front=False):
+def _orient_and_ground_clip(clip, sk, auto_front=False, per_frame_ground=True, lock_stance_legs=False):
     """Ground a clip's standing foot height to the skeleton's rest-pose floor (eliminating
     GVHMR/camera-space vertical hover offsets in exported Kenshi .skeletons) and optionally
     rotate root 180 deg around Y if the subject starts facing -Z (so previews and in-game
@@ -212,10 +212,35 @@ def _orient_and_ground_clip(clip, sk, auto_front=False):
             clip.tracks[0]["r"] = qr0
             flipped = True
 
-    # 2. Ground-level root Y normalization: align 5th-percentile lowest foot height to rest-pose foot height
-    # (preserves full airborne jump height while removing static camera-space vertical hover offsets).
+    # 2. Optional stance-leg lock (for standing upper-body idles: eliminates knee twitch / leg drift)
+    legs_locked = False
+    leg_roles = [r for r in ("l_thigh", "l_calf", "l_foot", "l_toe", "r_thigh", "r_calf", "r_foot", "r_toe")
+                 if r in roles_map]
+    if lock_stance_legs and leg_roles:
+        for r in leg_roles:
+            bi = roles_map[r]
+            if bi in clip.tracks and "r" in clip.tracks[bi]:
+                q_rest = np.asarray(sk.rest_q[bi], dtype=np.float64)
+                qr = np.asarray(clip.tracks[bi]["r"], dtype=np.float64).copy()
+                for k in range(T):
+                    qk = qr[k]
+                    if np.dot(qk, q_rest) < 0:
+                        qk = -qk
+                    qr[k] = mx.norm(0.88 * q_rest + 0.12 * qk)
+                clip.tracks[bi]["r"] = qr
+        tr0 = np.asarray(clip.tracks[0]["t"], dtype=np.float64).copy()
+        tr0[:, 0] = sk.rest_t[0][0]
+        tr0[:, 2] = sk.rest_t[0][2]
+        clip.tracks[0]["t"] = tr0
+        legs_locked = True
+
+    # 3. Ground-level root Y normalization via exact FK lowest foot height:
+    # - Always removes static vertical hover (p05 -> rest_foot_y)
+    # - On grounded clips (per_frame_ground=True), pins every grounded frame (within 22cm of floor)
+    #   to rest_foot_y with 5-frame smoothing so feet NEVER float or sink mid-clip!
     foot_roles = [r for r in ("l_foot", "r_foot", "l_toe", "r_toe") if r in roles_map]
     y_shift = 0.0
+    max_float_after = 0.0
     if foot_roles:
         W_rest = [None] * n_bones
         for bi in range(n_bones):
@@ -224,21 +249,39 @@ def _orient_and_ground_clip(clip, sk, auto_front=False):
             W_rest[bi] = M if p < 0 else (W_rest[p] @ M)
         rest_foot_y = min(float(W_rest[roles_map[r]][1, 3]) for r in foot_roles)
 
-        step = max(1, T // 120)
-        min_ys = []
-        for fi in range(0, T, step):
+        min_ys = np.empty(T, dtype=np.float64)
+        for fi in range(T):
             W = _fk_frame(fi)
-            min_ys.append(min(float(W[roles_map[r]][1, 3]) for r in foot_roles))
+            min_ys[fi] = min(float(W[roles_map[r]][1, 3]) for r in foot_roles)
         clip_floor_y = float(np.percentile(min_ys, 5))
         y_shift = clip_floor_y - rest_foot_y
-        if abs(y_shift) > 0.01:
-            tr0 = np.asarray(clip.tracks[0]["t"], dtype=np.float64).copy()
+
+        tr0 = np.asarray(clip.tracks[0]["t"], dtype=np.float64).copy()
+        if per_frame_ground:
+            raw_off = np.where((min_ys - clip_floor_y) < 0.22, min_ys - rest_foot_y, y_shift)
+            if T >= 5:
+                kern = np.array([0.1, 0.2, 0.4, 0.2, 0.1], dtype=np.float64)
+                pad = np.pad(raw_off, (2, 2), mode="edge")
+                smooth_off = np.convolve(pad, kern, mode="valid")
+            else:
+                smooth_off = raw_off
+            tr0[:, 1] -= smooth_off
+            clip.tracks[0]["t"] = tr0
+            rem = []
+            for fi in range(0, T, max(1, T // 30)):
+                W = _fk_frame(fi)
+                rem.append(min(float(W[roles_map[r]][1, 3]) for r in foot_roles) - rest_foot_y)
+            max_float_after = float(max(abs(v) for v in rem)) if rem else 0.0
+        elif abs(y_shift) > 0.005:
             tr0[:, 1] -= y_shift
             clip.tracks[0]["t"] = tr0
 
     return {
         "grounded": bool(foot_roles),
+        "per_frame_ground": bool(per_frame_ground and foot_roles),
+        "legs_locked": legs_locked,
         "y_shift_removed_m": round(float(y_shift), 4),
+        "max_foot_float_after_m": round(float(max_float_after), 4),
         "flipped_front": flipped,
     }
 
@@ -247,7 +290,8 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
              kenshi_dir=None, fps=30, amor_window=None, clearance_m=0.035,
              moving_cam=False, strict_conf=False, mirror=False, make_gif=True,
              skip_footskate=False, skip_masked_spans=False, weapon=None,
-             blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None):
+             blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None,
+             lock_stance_legs=False):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline."""
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(src_path))[0]
@@ -321,10 +365,14 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
         "worst_excess_deg": anat["after"]["worst_excess_deg"],
     }
 
-    # Stage 7.5: Auto front-facing (+Z) for GVHMR clips + ground-level root Y normalization
-    # so exported Kenshi .skeletons never hover above the ground plane and previews face the key light.
+    # Stage 7.5: Auto front-facing (+Z) for GVHMR clips + per-frame FK foot-to-floor grounding
+    # so exported Kenshi .skeletons never float above the ground plane and previews face the key light.
     is_gvhmr = (report.get("ingest") == "video_gvhmr") or os.path.basename(src_path).lower().endswith("_ref.glb")
-    report["grounding"] = _orient_and_ground_clip(clip, m.skeleton, auto_front=is_gvhmr)
+    report["grounding"] = _orient_and_ground_clip(
+        clip, m.skeleton, auto_front=is_gvhmr,
+        per_frame_ground=not bool(amor_window),
+        lock_stance_legs=bool(lock_stance_legs),
+    )
 
     # Stage 7.6: Optional hand-grip / 2H off-hand IK lock + seamless idle blending / loop closure
     if grip or (blend_idle and float(blend_idle) > 0.0) or loop:
