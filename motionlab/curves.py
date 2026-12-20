@@ -68,6 +68,11 @@ def extract(path, fps=30):
     Rw = lambda W, r: Ay @ _ortho_rot(W[R[r]])
     ground = min(P(Wr, 'l_toe')[1], P(Wr, 'r_toe')[1], P(Wr, 'l_foot')[1], P(Wr, 'r_foot')[1])
     H = float(P(Wr, 'hips')[1] - ground)
+    leg_len = 0.5 * sum(
+        float(np.linalg.norm(P(Wr, s + '_knee') - P(Wr, s + '_thigh')) +
+              np.linalg.norm(P(Wr, s + '_foot') - P(Wr, s + '_knee')))
+        for s in 'lr'
+    )
     reach = {s: float(np.linalg.norm(P(Wr, s + '_elbow') - P(Wr, s + '_shoulder')) +
                       np.linalg.norm(P(Wr, s + '_hand') - P(Wr, s + '_elbow'))) for s in 'lr'}
     def frames(W):
@@ -86,6 +91,14 @@ def extract(path, fps=30):
             }
         return g, pel, chest, head, feet, arms
     g0, pel0, chest0, head0, feet0, arms0 = frames(Wr)
+    # Guard against mid-stride rest poses (e.g. Bandai Namco BVH frame 0 with one foot lifted):
+    # if L/R ankle heights differ by >4% of H, use flat forward +Z foot rest frames and symmetric ankle/stance.
+    ank_l = float(g0['l_foot'][1] - ground) / H
+    ank_r = float(g0['r_foot'][1] - ground) / H
+    mid_stride_rest = abs(ank_l - ank_r) > 0.04
+    if mid_stride_rest:
+        flat_foot = _frame(pel0[:, 0], np.array([0.0, 0.0, 1.0], dtype=np.float64))
+        feet0 = {'l': flat_foot, 'r': flat_foot}
     W0 = sk.world(sample_read_clip(sk, clip, 0.0)); o = al(P(W0, 'hips')); o[1] = 0.0
     ts = np.arange(0.0, length + 1e-9, 1.0 / fps)
     cur = {k: [] for k in ('pelvis', 'q_pel', 'q_chest', 'q_head')}
@@ -123,9 +136,20 @@ def extract(path, fps=30):
         }
         for s in 'lr'
     }
-    out = {'t': ts, 'length': float(ts[-1]), 'H': H,
-           'ankle': {s: float(g0[s + '_foot'][1] - ground) / H for s in 'lr'},
-           'foot_rest': {s: (g0[s + '_foot'] - g0['hips']) / H for s in 'lr'},
+    if mid_stride_rest:
+        ank_sym = min(ank_l, ank_r)
+        ankle_map = {'l': ank_sym, 'r': ank_sym}
+        half_x = 0.5 * (abs(float(g0['l_foot'][0] - g0['hips'][0])) + abs(float(g0['r_foot'][0] - g0['hips'][0])))
+        foot_rest_map = {
+            'l': np.array([+half_x, (ground + ank_sym * H) - float(g0['hips'][1]), 0.0]) / H,
+            'r': np.array([-half_x, (ground + ank_sym * H) - float(g0['hips'][1]), 0.0]) / H,
+        }
+    else:
+        ankle_map = {'l': ank_l, 'r': ank_r}
+        foot_rest_map = {s: (g0[s + '_foot'] - g0['hips']) / H for s in 'lr'}
+    out = {'t': ts, 'length': float(ts[-1]), 'H': H, 'leg_ratio': leg_len / max(H, 1e-6),
+           'ankle': ankle_map,
+           'foot_rest': foot_rest_map,
            'arm_rest_dir': arm_rest_dir}
     for k, v in cur.items():
         if k.endswith('_knee') or k.endswith('_elbow'):         # straight limb: keep the last known bend side
@@ -165,6 +189,17 @@ def curve_clip(drv, cur, name, note='retargeted from a reference clip'):
     feet_bones += [k for k in range(r.n) if r.parents[k] in feet_bones]
     g0 = min(float(r.Wrest[k][1, 3]) for k in feet_bones) if feet_bones else 0.0
     Hu = float(P0[1]) - g0
+    # Match reference leg-length ratio to target skeleton leg length so 2-bone leg IK never
+    # hyper-extends (0-deg locked knee + snap) when ref actor has longer legs/stride than Bip01.
+    leg_len_u = 0.5 * sum(
+        float(np.linalg.norm(r.Wrest[c[1]][:3, 3] - r.Wrest[c[0]][:3, 3]) +
+              np.linalg.norm(drv.rest_tip[e['name']] - r.Wrest[c[1]][:3, 3]))
+        for e, c in drv.legs if len(c) >= 2
+    )
+    u_leg_ratio = leg_len_u / max(Hu, 1e-6)
+    ref_leg_ratio = float(cur.get('leg_ratio', u_leg_ratio))
+    leg_scale = min(1.0, (u_leg_ratio / max(ref_leg_ratio, 1e-6)) * 0.96) if ref_leg_ratio > u_leg_ratio else 1.0
+    H_eff = Hu * leg_scale
     side = lambda e: e['side'].lower()
     ankle = {e['name']: float(drv.rest_tip[e['name']][1]) for e, c in drv.legs}
 
@@ -190,7 +225,7 @@ def curve_clip(drv, cur, name, note='retargeted from a reference clip'):
     def fn(t, T):
         p = _at(cur, 'pelvis', t)
         qp = _at(cur, 'q_pel', t); qc = _at(cur, 'q_chest', t); qh = _at(cur, 'q_head', t)
-        sp = {'root_offset': (p[0] * Hu, g0 + p[1] * Hu - P0[1], p[2] * Hu), 'root_rot': qp,
+        sp = {'root_offset': (p[0] * H_eff, g0 + p[1] * H_eff - P0[1], p[2] * H_eff), 'root_rot': qp,
               'body_rot': mx.norm(mx.q_mul(mx.q_conj(qp), qc)), 'head_rot': mx.norm(mx.q_mul(mx.q_conj(qc), qh)),
               'knee_floor': 0.035 * Hu, 'body_floor': 0.03 * Hu, 'feet': {'_stance': set()},
               'leg_bend': {}, 'foot_delta': {}, 'hand_floor': 0.03 * Hu}
@@ -198,9 +233,9 @@ def curve_clip(drv, cur, name, note='retargeted from a reference clip'):
             s = side(e); f = _at(cur, s + '_foot', t)
             # our own foot spacing at rest, plus the reference foot's movement away from ITS rest place
             ours = drv.rest_tip[e['name']] - P0; ref = cur['foot_rest'][s]
-            sp['feet'][e['name']] = np.array([P0[0] + ours[0] + (f[0] - ref[0]) * Hu,
-                                              ankle[e['name']] + (f[1] - cur['ankle'][s]) * Hu,
-                                              P0[2] + ours[2] + (f[2] - ref[2]) * Hu])
+            sp['feet'][e['name']] = np.array([P0[0] + ours[0] + (f[0] - ref[0]) * H_eff,
+                                              ankle[e['name']] + (f[1] - cur['ankle'][s]) * H_eff,
+                                              P0[2] + ours[2] + (f[2] - ref[2]) * H_eff])
             sp['leg_bend'][e['name']] = _at(cur, s + '_knee', t)
             sp['foot_delta'][e['name']] = _at(cur, s + '_q_foot', t)
         if use_arm_rot:
