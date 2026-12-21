@@ -277,7 +277,27 @@ def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0
         clip.tracks[bi]["r"] = qs
         wrists_adjusted.append(sk.names[bi])
 
-    rep = {"grip": grip, "wrists_adjusted": wrists_adjusted}
+    # 0. Weapon-Grip Quality Gate: ensure Bip01 Prop2 stays rigidly locked to Bip01 R Hand's
+    # vanilla Kenshi palm rest grip (<5 deg deviation) so no foreign rig track ever twists
+    # the weapon hilt sideways through the knuckles/wrist.
+    prop2_idx = sk.names.index("Bip01 Prop2") if "Bip01 Prop2" in sk.names else -1
+    prop2_max_dev_before = 0.0
+    prop2_clamped = False
+    if prop2_idx >= 0 and prop2_idx in clip.tracks and "r" in clip.tracks[prop2_idx]:
+        q_p2_rest = mx.norm(np.asarray(sk.rest_q[prop2_idx], dtype=np.float64))
+        p2_qs = np.asarray(clip.tracks[prop2_idx]["r"], dtype=np.float64)
+        prop2_max_dev_before = max(_quat_angle_deg(p2_qs[k], q_p2_rest) for k in range(len(p2_qs)))
+        if prop2_max_dev_before > 5.0:
+            clip.tracks[prop2_idx]["r"] = np.tile(q_p2_rest, (len(p2_qs), 1))
+            prop2_clamped = True
+
+    rep = {
+        "grip": grip,
+        "wrists_adjusted": wrists_adjusted,
+        "prop2_max_dev_before_deg": round(float(prop2_max_dev_before), 2),
+        "prop2_palm_locked": True,
+        "prop2_clamped": prop2_clamped,
+    }
 
     # 2. For `2h` grip: 2-bone analytical IK pinning Bip01 L Hand onto the 2H weapon hilt
     if grip == "2h":

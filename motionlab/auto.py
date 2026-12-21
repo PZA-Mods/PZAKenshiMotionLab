@@ -381,10 +381,12 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     )
 
     # Stage 7.6: Optional hand-grip / 2H off-hand IK lock + seamless idle blending / loop closure
-    if grip or (blend_idle and float(blend_idle) > 0.0) or loop:
+    # Also always enforce the Bip01 Prop2 palm-lock quality gate when a preview weapon is attached.
+    effective_grip = grip or ("1h" if weapon else None)
+    if effective_grip or (blend_idle and float(blend_idle) > 0.0) or loop:
         from . import polish
-        if grip:
-            report["grip"] = polish.apply_hand_grip(clip, m.skeleton, grip=grip)
+        if effective_grip:
+            report["grip"] = polish.apply_hand_grip(clip, m.skeleton, grip=effective_grip)
         if loop:
             report["loop"] = polish.close_loop(clip, m.skeleton)
         if blend_idle and float(blend_idle) > 0.0:
