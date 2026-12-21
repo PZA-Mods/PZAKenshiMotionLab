@@ -503,19 +503,9 @@ class Driver:
                 for k, b in parts:
                     qd = ar.get(sd + '_' + k)
                     if qd is not None and b >= 0: q[b] = r.local_from_world_delta(b, qd)
-                qpw = ar.get(sd + '_prop_w')
-                if qpw is not None and e.get('prop') in r.idx:
-                    pb = r.b(e['prop'])
-                    # Compute parent (hand) world rotation from updated q[] so Prop2 matches exact world weapon frame
-                    Wp = np.eye(4)
-                    chain_p = []
-                    cur_b = r.parents[pb]
-                    while cur_b >= 0:
-                        chain_p.append(cur_b); cur_b = r.parents[cur_b]
-                    for cb in reversed(chain_p):
-                        Wp = Wp @ mx.trs(t[cb], q[cb], s[cb])
-                    Rpar = Wp[:3, :3] / np.linalg.norm(Wp[:3, :3], axis=0)
-                    q[pb] = mx.norm(mx.q_mul(mx.q_conj(mx.m3_to_q(Rpar)), qpw))
+                # Keep Bip01 Prop2 rigidly attached at its vanilla Kenshi rest_q inside Bip01 R Hand's palm
+                # (do NOT overwrite with raw foreign-rig R_prop_w, whose local axis convention differs by 90 deg
+                # and twists the weapon hilt sideways through the back of the hand/knuckles).
         for k, b in enumerate(self.abd):
             if 'abdomen_rot' in spec and k < len(spec['abdomen_rot']):
                 q[b] = r.local_from_world_delta(b, spec['abdomen_rot'][k])
