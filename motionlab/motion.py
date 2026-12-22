@@ -342,11 +342,11 @@ class Driver:
             along = mx.norm(r.Wrest[hd][:3, 3] - r.Wrest[fa][:3, 3])   # Kenshi's hand bone points at its Prop, not
                                                                   # down the hand, so its own direction is no guide
             prop = r.idx.get(e.get('prop'))
-            near = prop is not None and np.linalg.norm(r.Wrest[prop][:3, 3] - r.Wrest[hd][:3, 3]) <= PROP_NEAR * reach
+            near = prop is not None and np.linalg.norm(r.Wrest[prop][:3, 3] - r.Wrest[hd][:3, 3]) <= (0.25 if r.names[prop] == 'Bip01 Prop2' else PROP_NEAR) * reach
             sock = prop if near else hd
             Rs = r.Wrest[sock][:3, :3] / np.linalg.norm(r.Wrest[sock][:3, :3], axis=0)
             Y, Z = np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])
-            if near and float((Rs @ Y) @ along) > 0.3:           # the Kenshi held-item convention
+            if near and (r.names[prop] == 'Bip01 Prop2' or float((Rs @ Y) @ along) > 0.3):   # the Kenshi held-item convention
                 blade, edge = Y, Z
             else:
                 axes = [np.eye(3)[i] * sg for i in range(3) for sg in (1.0, -1.0)]
@@ -503,7 +503,7 @@ class Driver:
                 for k, b in parts:
                     qd = ar.get(sd + '_' + k)
                     if qd is not None and b >= 0: q[b] = r.local_from_world_delta(b, qd)
-                # Keep Bip01 Prop2 rigidly attached at its vanilla Kenshi rest_q inside Bip01 R Hand's palm
+                # Keep Bip01 Prop2 rigidly in the game's own hold (grip.seat gave it that place) inside Bip01 R Hand's palm
                 # (do NOT overwrite with raw foreign-rig R_prop_w, whose local axis convention differs by 90 deg
                 # and twists the weapon hilt sideways through the back of the hand/knuckles).
         for k, b in enumerate(self.abd):

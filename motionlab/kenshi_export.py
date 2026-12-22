@@ -20,6 +20,7 @@ import argparse, json, os, struct, sys
 import numpy as np
 from . import mathx as mx
 from . import gltf
+from . import grip
 from .ogre import skeleton_read
 
 UNITS = 10.0                       # Kenshi units per metre (decimetres)
@@ -198,10 +199,11 @@ def build(glb_path, skel_path, clips=None, prefix='pza_', fps=30.0, travel='keep
                 if kq[3] < 0: kq = -kq
                 keys.append((float(t), tuple(float(x) for x in kq), tuple(float(x) for x in (T[k] - bt) * UNITS)))
             tracks[h] = keys
+        held = grip.fix_tracks(ts[-1], tracks, bind, UNITS)   # never leave the weapon at the wrist
         kn = prefix + cn
         anims.append((kn, float(ts[-1]), tracks))
         info[cn] = {'kenshi_name': kn, 'length_s': round(float(ts[-1]), 4), 'keys_per_s': fps,
-                    'travel_m': [round(float(x), 4) for x in mv], 'travel_removed': travel == 'remove',
+                    'travel_m': [round(float(x), 4) for x in mv], 'travel_removed': travel == 'remove', 'weapon_hold_added': held,
                     'relocates': travel == 'keep' and float(np.hypot(mv[0], mv[2])) > RELOCATE_MIN_M}
     return anims, info
 

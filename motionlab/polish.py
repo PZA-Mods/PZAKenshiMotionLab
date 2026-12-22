@@ -278,7 +278,7 @@ def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0
         wrists_adjusted.append(sk.names[bi])
 
     # 0. Weapon-Grip Quality Gate: ensure Bip01 Prop2 stays rigidly locked to Bip01 R Hand's
-    # vanilla Kenshi palm rest grip (<5 deg deviation) so no foreign rig track ever twists
+    # hold (the skeleton's place for it after grip.seat, <5 deg deviation) so no foreign rig track ever twists
     # the weapon hilt sideways through the knuckles/wrist.
     prop2_idx = sk.names.index("Bip01 Prop2") if "Bip01 Prop2" in sk.names else -1
     prop2_max_dev_before = 0.0

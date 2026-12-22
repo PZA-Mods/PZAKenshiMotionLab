@@ -18,7 +18,7 @@ import subprocess
 import sys
 import numpy as np
 
-from . import amor, anatomy_critic as ac, bake, curves, existing, footskate, gltf, kenshi_export, mathx as mx, motion, passes, skinned_retarget as sr
+from . import amor, anatomy_critic as ac, bake, curves, existing, footskate, gltf, grip as grip_hold, kenshi_export, mathx as mx, motion, passes, skinned_retarget as sr
 from .ogre import load as ogre_load
 
 # Standard Kenshi relative race mesh/skeleton paths (resolved against --kenshi-dir or Steam default)
@@ -311,6 +311,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
         m = gltf.load_glb(mesh_path)
     if m.skeleton is None:
         raise ValueError(f"Target model has no skeleton: {mesh_path}")
+    grip_hold.seat(m.skeleton)   # the weapon bone's place is the game's hold, not its rest place at the wrist
     rm = existing.rigmap_from_skeleton(m)
     if rm is None:
         raise ValueError(f"Unrecognised skeleton in target: {mesh_path}")

@@ -7,9 +7,14 @@ import numpy as np
 def _load(path, skeleton=None):
     if path.lower().endswith('.mesh'):
         from .ogre.load import load_mesh
-        return load_mesh(path, skeleton)
-    from .gltf import load_glb
-    return load_glb(path)
+        m = load_mesh(path, skeleton)
+    else:
+        from .gltf import load_glb
+        m = load_glb(path)
+    if m.skeleton is not None:
+        from . import grip
+        grip.seat(m.skeleton)
+    return m
 
 
 def _landmark_png(model, lm, path):
