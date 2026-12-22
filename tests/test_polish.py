@@ -99,15 +99,28 @@ def test_hand_grips_and_2h_lock():
     # Position right forearm across torso so hilt is well within left arm reach (~0.40m < 0.58m)
     clip2.tracks[9]["r"] = np.tile(np.array([0.0, 0.0, 0.0, 1.0]), (30, 1))
     clip2.tracks[10]["r"] = np.tile(mx.q_exp(np.array([0.0, 0.0, 1.0]) * 1.1), (30, 1))
-    rep_2h = polish.apply_hand_grip(clip2, sk, grip="2h", hilt_offset_m=-0.12, lock_weight=0.95)
+    rep_2h = polish.apply_hand_grip(clip2, sk, grip="2h", hilt_offset_m=-0.12, lock_weight=0.95, near_m=None)
     lk = rep_2h["offhand_2h_lock"]
     assert lk["frames_locked"] == 30, lk
     assert lk["mean_hilt_err_after_m"] < lk["mean_hilt_err_before_m"] * 0.25, lk
     print(f"PASS test_hand_grip_2h: hilt err {lk['mean_hilt_err_before_m']:.3f}m -> {lk['mean_hilt_err_after_m']:.3f}m ({lk['frames_locked']}/30 frames locked)")
 
 
+def test_offhand_lock_fades():
+    times = np.arange(60) / 30.0
+    dist = np.where((np.arange(60) // 6) % 2 == 0, 0.40, 0.80)      # the handle jumps in and out of a 0.6 m arm's reach
+    w = polish._lock_weights(times, dist, 0.6, np.zeros(60), None)
+    assert np.abs(np.diff(w)).max() < 0.25, w
+    far = polish._lock_weights(times, np.full(60, 0.40), 0.6, np.full(60, 0.80), 0.30)
+    assert far.max() < 1e-6, "a one-handed move must stay one-handed"
+    near = polish._lock_weights(times, np.full(60, 0.40), 0.6, np.full(60, 0.10), 0.30)
+    assert near.min() > 0.999
+    print("PASS test_offhand_lock_fades")
+
+
 if __name__ == "__main__":
     test_blend_to_idle()
     test_close_loop()
+    test_offhand_lock_fades()
     test_hand_grips_and_2h_lock()
     print("ALL POLISH TESTS PASSED")

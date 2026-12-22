@@ -238,7 +238,131 @@ def _solve_2bone_arm(p_sh, p_el, p_ha, target_ha, pole_hint):
     return R_sh, R_el
 
 
-def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0.85):
+def _lock_weights(times, dist, reach, err, near_m):
+    """How strongly the left hand is held on the handle, per frame (0..1): only where the handle is within the arm's reach
+    and the move itself keeps the hand near it (a one-handed swing stays one-handed), eased over time so that the arm
+    never snaps on or off the handle between two frames."""
+    w = np.array([_smoothstep((0.98 * reach - d) / (0.10 * reach)) for d in dist])
+    if near_m is not None: w *= np.array([1.0 - _smoothstep((e - near_m) / 0.20) for e in err])
+    if len(w) < 3: return w
+    dt = max(1e-3, float(np.median(np.diff(times)))); n = max(1, int(round(0.20 / dt))); s = 0.07 / dt
+    k = np.exp(-0.5 * (np.arange(-n, n + 1) / s) ** 2); k /= k.sum()
+    return np.convolve(np.pad(w, n, mode="edge"), k, mode="valid")
+
+
+def lock_offhand(clip, sk, hilt_offset_m=-0.18, lock_weight=0.85, near_m=0.30):
+    """Hold Bip01 L Hand on the weapon's handle by two-bone IK. near_m: only where the clip has the hand's wrist this near
+    to its place on the handle already (metres, fading out over the next 20 cm); None = wherever the arm reaches."""
+    roles_map = reference.roles(sk); T = len(clip.times); rep = {}
+    l_sh = roles_map.get("l_shoulder")
+    l_el = roles_map.get("l_elbow")
+    l_ha = roles_map.get("l_hand")
+    r_ha = roles_map.get("r_hand")
+    prop2 = sk.names.index("Bip01 Prop2") if "Bip01 Prop2" in sk.names else r_ha
+    if None not in (l_sh, l_el, l_ha, prop2) and all(b in clip.tracks and "r" in clip.tracks[b] for b in (l_sh, l_el)):
+        n_bones = len(sk.names)
+        # Exact vanilla Kenshi `combatstance` Bip01 L Hand transform in Bip01 Prop2 local space:
+        # - Wrist sits ~8.4 cm behind the hilt (-Z_prop2) so the palm & curled fingers wrap
+        #   around the handle at Z=0 (matching Bip01 R Hand at z=-0.078 m).
+        # - L Hand orientation wraps palm around hilt with thumb toward blade (+Y_prop2 = -Y_LHand).
+        R_LHAND_IN_PROP2 = np.array([
+            [0.0,  0.0,  1.0],
+            [0.0, -1.0,  0.0],
+            [1.0,  0.0,  0.0],
+        ], dtype=np.float64)
+        ha_qs = (
+            np.asarray(clip.tracks[l_ha]["r"], dtype=np.float64).copy()
+            if (l_ha in clip.tracks and "r" in clip.tracks[l_ha])
+            else np.tile(np.asarray(sk.rest_q[l_ha], dtype=np.float64), (T, 1))
+        )
+        sh_qs = np.asarray(clip.tracks[l_sh]["r"], dtype=np.float64).copy()
+        el_qs = np.asarray(clip.tracks[l_el]["r"], dtype=np.float64).copy()
+        errs_before = []
+        errs_after = []
+        frames_locked = 0
+
+        def _fk(fi, sh_q_override=None, el_q_override=None):
+            W = [None] * n_bones
+            for bi in range(n_bones):
+                tr = clip.tracks.get(bi, {})
+                t = tr["t"][fi] if "t" in tr else sk.rest_t[bi]
+                if bi == l_sh and sh_q_override is not None:
+                    q = sh_q_override
+                elif bi == l_el and el_q_override is not None:
+                    q = el_q_override
+                else:
+                    q = tr["r"][fi] if "r" in tr else sk.rest_q[bi]
+                s = tr["s"][fi] if "s" in tr else sk.rest_s[bi]
+                M = mx.trs(t, q, s)
+                p = sk.parents[bi]
+                W[bi] = M if p < 0 else (W[p] @ M)
+            return W
+
+        geo = []
+        for fi in range(T):
+            W = _fk(fi); tg = W[prop2][:3, 3] + W[prop2][:3, :3] @ np.array([0.019, float(hilt_offset_m), -0.084])
+            geo.append((np.linalg.norm(tg - W[l_sh][:3, 3]), np.linalg.norm(W[l_ha][:3, 3] - tg),
+                        np.linalg.norm(W[l_el][:3, 3] - W[l_sh][:3, 3]) + np.linalg.norm(W[l_ha][:3, 3] - W[l_el][:3, 3])))
+        geo = np.array(geo)
+        weights = lock_weight * _lock_weights(clip.times, geo[:, 0], float(geo[0, 2]), geo[:, 1], near_m)
+
+        for fi in range(T):
+            lw = float(weights[fi])
+            W = _fk(fi)
+            p_sh = W[l_sh][:3, 3]
+            p_el = W[l_el][:3, 3]
+            p_ha = W[l_ha][:3, 3]
+            # Hilt wrist target in Bip01 Prop2 local frame: palm wraps hilt at Z=0, wrist at Z=-0.084
+            local_target = np.array([0.019, float(hilt_offset_m), -0.084], dtype=np.float64)
+            target = W[prop2][:3, 3] + W[prop2][:3, :3] @ local_target
+            err0 = float(np.linalg.norm(p_ha - target))
+            errs_before.append(err0)
+
+            if lw > 0.01:
+                # Blend target with current hand pos using lw
+                t_blend = (1.0 - lw) * p_ha + lw * target
+                # Keep natural current elbow bend direction with gentle downward bias so elbow never chicken-wings above wrist
+                pole = (p_el - 0.5 * (p_sh + p_ha)) + np.array([0.0, -0.15, 0.0], dtype=np.float64)
+                R_sh, R_el = _solve_2bone_arm(p_sh, p_el, p_ha, t_blend, pole)
+                R_sh_p = W[sk.parents[l_sh]][:3, :3] if sk.parents[l_sh] >= 0 else np.eye(3)
+                new_sh_q = mx.norm(mx.m3_to_q(R_sh_p.T @ (R_sh @ W[l_sh][:3, :3])))
+                if np.dot(new_sh_q, sh_qs[fi]) < 0.0:
+                    new_sh_q = -new_sh_q
+                # Recompute elbow parent world rot with updated shoulder
+                W_mid = _fk(fi, sh_q_override=new_sh_q)
+                R_el_p = W_mid[sk.parents[l_el]][:3, :3]
+                new_el_q = mx.norm(mx.m3_to_q(R_el_p.T @ (R_el @ (R_sh @ W[l_el][:3, :3]))))
+                if np.dot(new_el_q, el_qs[fi]) < 0.0:
+                    new_el_q = -new_el_q
+                sh_qs[fi] = new_sh_q
+                el_qs[fi] = new_el_q
+                W_after = _fk(fi, sh_q_override=new_sh_q, el_q_override=new_el_q)
+                # Orient Bip01 L Hand so palm wraps cleanly around the katana hilt
+                R_ha_target_world = W_after[prop2][:3, :3] @ R_LHAND_IN_PROP2
+                R_ha_p = W_after[sk.parents[l_ha]][:3, :3]
+                q_ha_target = mx.norm(mx.m3_to_q(R_ha_p.T @ R_ha_target_world))
+                q_ha_cur = ha_qs[fi]
+                if np.dot(q_ha_target, q_ha_cur) < 0.0:
+                    q_ha_target = -q_ha_target
+                ha_qs[fi] = mx.norm((1.0 - lw) * q_ha_cur + lw * q_ha_target)
+                errs_after.append(float(np.linalg.norm(W_after[l_ha][:3, 3] - target)))
+                frames_locked += 1
+            else:
+                errs_after.append(err0)
+
+        clip.tracks[l_sh]["r"] = sh_qs
+        clip.tracks[l_el]["r"] = el_qs
+        clip.tracks.setdefault(l_ha, {})["r"] = ha_qs
+        rep["offhand_2h_lock"] = {
+            "frames_locked": frames_locked,
+            "total_frames": T,
+            "mean_hilt_err_before_m": round(float(np.mean(errs_before)), 4),
+            "mean_hilt_err_after_m": round(float(np.mean(errs_after)), 4),
+        }
+    return rep.get("offhand_2h_lock")
+
+
+def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0.85, near_m=0.30):
     """Apply wrist-alignment hand-grip preset (`relaxed`, `fist`, `cig`, `1h`, `2h`).
 
     Because Kenshi's Bip01 skeleton has leaf Hand bones (no individual finger bones),
@@ -301,105 +425,7 @@ def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0
 
     # 2. For `2h` grip: 2-bone analytical IK pinning Bip01 L Hand onto the 2H weapon hilt
     if grip == "2h":
-        l_sh = roles_map.get("l_shoulder")
-        l_el = roles_map.get("l_elbow")
-        l_ha = roles_map.get("l_hand")
-        r_ha = roles_map.get("r_hand")
-        prop2 = sk.names.index("Bip01 Prop2") if "Bip01 Prop2" in sk.names else r_ha
-        if None not in (l_sh, l_el, l_ha, prop2) and all(b in clip.tracks and "r" in clip.tracks[b] for b in (l_sh, l_el)):
-            n_bones = len(sk.names)
-            # Exact vanilla Kenshi `combatstance` Bip01 L Hand transform in Bip01 Prop2 local space:
-            # - Wrist sits ~8.4 cm behind the hilt (-Z_prop2) so the palm & curled fingers wrap
-            #   around the handle at Z=0 (matching Bip01 R Hand at z=-0.078 m).
-            # - L Hand orientation wraps palm around hilt with thumb toward blade (+Y_prop2 = -Y_LHand).
-            R_LHAND_IN_PROP2 = np.array([
-                [0.0,  0.0,  1.0],
-                [0.0, -1.0,  0.0],
-                [1.0,  0.0,  0.0],
-            ], dtype=np.float64)
-            ha_qs = (
-                np.asarray(clip.tracks[l_ha]["r"], dtype=np.float64).copy()
-                if (l_ha in clip.tracks and "r" in clip.tracks[l_ha])
-                else np.tile(np.asarray(sk.rest_q[l_ha], dtype=np.float64), (T, 1))
-            )
-            sh_qs = np.asarray(clip.tracks[l_sh]["r"], dtype=np.float64).copy()
-            el_qs = np.asarray(clip.tracks[l_el]["r"], dtype=np.float64).copy()
-            errs_before = []
-            errs_after = []
-            frames_locked = 0
-
-            def _fk(fi, sh_q_override=None, el_q_override=None):
-                W = [None] * n_bones
-                for bi in range(n_bones):
-                    tr = clip.tracks.get(bi, {})
-                    t = tr["t"][fi] if "t" in tr else sk.rest_t[bi]
-                    if bi == l_sh and sh_q_override is not None:
-                        q = sh_q_override
-                    elif bi == l_el and el_q_override is not None:
-                        q = el_q_override
-                    else:
-                        q = tr["r"][fi] if "r" in tr else sk.rest_q[bi]
-                    s = tr["s"][fi] if "s" in tr else sk.rest_s[bi]
-                    M = mx.trs(t, q, s)
-                    p = sk.parents[bi]
-                    W[bi] = M if p < 0 else (W[p] @ M)
-                return W
-
-            for fi in range(T):
-                W = _fk(fi)
-                p_sh = W[l_sh][:3, 3]
-                p_el = W[l_el][:3, 3]
-                p_ha = W[l_ha][:3, 3]
-                # Hilt wrist target in Bip01 Prop2 local frame: palm wraps hilt at Z=0, wrist at Z=-0.084
-                local_target = np.array([0.019, float(hilt_offset_m), -0.084], dtype=np.float64)
-                target = W[prop2][:3, 3] + W[prop2][:3, :3] @ local_target
-                err0 = float(np.linalg.norm(p_ha - target))
-                errs_before.append(err0)
-
-                lu = float(np.linalg.norm(p_el - p_sh))
-                lv = float(np.linalg.norm(p_ha - p_el))
-                dist_sh = float(np.linalg.norm(target - p_sh))
-                # Only lock when hilt is comfortably within reach (avoid hyper-stretching on 1H follow-throughs)
-                if dist_sh <= (lu + lv) * 0.98:
-                    # Blend target with current hand pos using lock_weight
-                    t_blend = (1.0 - lock_weight) * p_ha + lock_weight * target
-                    # Keep natural current elbow bend direction with gentle downward bias so elbow never chicken-wings above wrist
-                    pole = (p_el - 0.5 * (p_sh + p_ha)) + np.array([0.0, -0.15, 0.0], dtype=np.float64)
-                    R_sh, R_el = _solve_2bone_arm(p_sh, p_el, p_ha, t_blend, pole)
-                    R_sh_p = W[sk.parents[l_sh]][:3, :3] if sk.parents[l_sh] >= 0 else np.eye(3)
-                    new_sh_q = mx.norm(mx.m3_to_q(R_sh_p.T @ (R_sh @ W[l_sh][:3, :3])))
-                    if np.dot(new_sh_q, sh_qs[fi]) < 0.0:
-                        new_sh_q = -new_sh_q
-                    # Recompute elbow parent world rot with updated shoulder
-                    W_mid = _fk(fi, sh_q_override=new_sh_q)
-                    R_el_p = W_mid[sk.parents[l_el]][:3, :3]
-                    new_el_q = mx.norm(mx.m3_to_q(R_el_p.T @ (R_el @ (R_sh @ W[l_el][:3, :3]))))
-                    if np.dot(new_el_q, el_qs[fi]) < 0.0:
-                        new_el_q = -new_el_q
-                    sh_qs[fi] = new_sh_q
-                    el_qs[fi] = new_el_q
-                    W_after = _fk(fi, sh_q_override=new_sh_q, el_q_override=new_el_q)
-                    # Orient Bip01 L Hand so palm wraps cleanly around the katana hilt
-                    R_ha_target_world = W_after[prop2][:3, :3] @ R_LHAND_IN_PROP2
-                    R_ha_p = W_after[sk.parents[l_ha]][:3, :3]
-                    q_ha_target = mx.norm(mx.m3_to_q(R_ha_p.T @ R_ha_target_world))
-                    q_ha_cur = ha_qs[fi]
-                    if np.dot(q_ha_target, q_ha_cur) < 0.0:
-                        q_ha_target = -q_ha_target
-                    ha_qs[fi] = mx.norm((1.0 - lock_weight) * q_ha_cur + lock_weight * q_ha_target)
-                    errs_after.append(float(np.linalg.norm(W_after[l_ha][:3, 3] - target)))
-                    frames_locked += 1
-                else:
-                    errs_after.append(err0)
-
-            clip.tracks[l_sh]["r"] = sh_qs
-            clip.tracks[l_el]["r"] = el_qs
-            clip.tracks.setdefault(l_ha, {})["r"] = ha_qs
-            rep["offhand_2h_lock"] = {
-                "frames_locked": frames_locked,
-                "total_frames": T,
-                "mean_hilt_err_before_m": round(float(np.mean(errs_before)), 4),
-                "mean_hilt_err_after_m": round(float(np.mean(errs_after)), 4),
-            }
+        lock = lock_offhand(clip, sk, hilt_offset_m, lock_weight, near_m)
+        if lock: rep["offhand_2h_lock"] = lock
 
     return rep
