@@ -143,6 +143,18 @@ def _str(s):
     return b + b'\n'
 
 
+def keys_only_prefix(bones):
+    """Header, bones and parents for a file that only carries clips, with no bind pose of the game's: bones = {name: (handle, .., .., parent)} (bind_pose's shape).
+    A bone chunk's stored length leaves its name out (36): with the name counted in, Meitou's reader takes a scale after it, loses its place and
+    skips the whole file without a word (2026-12-21: five clips 'played' while the dogs stood idle)."""
+    out = struct.pack('<H', HEADER) + _str('[Serializer_v1.80]')
+    for n, b in bones.items():
+        out += struct.pack('<HI', BONE, 36) + _str(n) + struct.pack('<H3f4f', b[0], 0, 0, 0, 0, 0, 0, 1)
+    for b in bones.values():
+        if b[3] is not None: out += _chunk(BONE_PARENT, struct.pack('<HH', b[0], b[3]))
+    return out
+
+
 def write_skeleton(skel_data, anims, path):
     """skel_data: bytes of the target .skeleton. anims: [(name, length, {handle: [(time, q xyzw, t units)]})]."""
     out = bytearray(skeleton_prefix(skel_data))
