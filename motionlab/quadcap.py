@@ -52,6 +52,7 @@ def _tracks(rig, c):
     T = {k: np.array(v, float) for k, v in c['tracks'].items()}
     F = np.arange(c['start'], c['end'] + 1); S = c['px_per_m']; n = len(F)
     if c['pan'] == 'rock': pan = -2.1 * (F - c['start'])
+    elif c['pan'] == 'camera': pan = np.zeros(n)            # the tracks come steadied (tools/quad_flow.py)
     else: pan = gauss(T[c['pan']][:, 0], 1.0)
     span = T['S'] - T['R']
     if c['yaw'] == 'length':                                # the back's true length is known: what is missing is turn
@@ -63,7 +64,7 @@ def _tracks(rig, c):
     for k in ('HN', 'HF', 'FN', 'FF'):                      # floor line of each paw's own lane, from its planted frames
         on = np.zeros(n, bool)
         for a, b in c['planted'][k]: on |= (F >= a) & (F <= b)
-        if c['pan'] == 'rock': base = np.zeros(n)
+        if c['pan'] in ('rock', 'camera'): base = np.zeros(n)
         else: base = gauss(T['HN'][:, 1], 1.0)
         gr[k] = (base + np.interp(F, F[on], (T[k][:, 1] - base)[on]), on)
     hind = (gr['HN'][0] + gr['HF'][0]) / 2; fore = (gr['FN'][0] + gr['FF'][0]) / 2
