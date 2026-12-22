@@ -63,4 +63,12 @@ was = snaps.jumps(c, sk, hand).max(); rep = snaps.ease_arms(c, sk, {s: np.zeros(
 tw = [np.degrees(ac.swing_twist_decompose(mx.q_mul(mx.q_conj(sk.rest_q[sh]), q), ax)[2]) for q in c.tracks[sh]['r']]
 ok(was > snaps.FLOOR_M and now < max(.6 * was, snaps.FLOOR_M), 'the hand is eased (%.2f -> %.2f m per frame, per frame)' % (was, now))
 ok(min(tw) > -101 and max(tw) < 76, 'the shoulder stays between where it was and where it goes (%.0f to %.0f deg)' % (min(tw), max(tw)))
+# 5. Which way is front: a move that goes somewhere and ends facing there goes to +Z; a step back stays a step back
+from motionlab import auto
+def walk(z, turns):
+    c = still(); y = np.radians(np.interp(np.arange(24), [0, 12, 23], turns)); c.tracks[0]['t'][:, 2] += np.linspace(0, z, 24)
+    c.tracks[0]['r'] = np.array([mx.norm(mx.q_mul(mx.q_axis_angle(np.array([0, 1.0, 0]), v), sk.rest_q[0])) for v in y]); return c
+for what, z, turns, flip in (('an attack that starts wound up, back to the target', 1.2, (180, 0, 0), False), ('an attack made towards -Z', -1.2, (0, 180, 180), True),
+                             ('a step back', -1.2, (0, 0, 0), False), ('a clip that faces away and stays there', 0, (180, 180, 180), True)):
+    c = walk(z, turns); r = auto._orient_and_ground_clip(c, sk, auto_front='travel', per_frame_ground=False); ok(r['flipped_front'] == flip, 'front: ' + what)
 print('\n%d failed' % len(fails) if fails else '\nall passed'); sys.exit(1 if fails else 0)

@@ -58,7 +58,7 @@ def worst(clip, sk, i0, i1, bone=None):
 
 
 def worse(before, after):
-    return bool(np.any((after > FLOOR_M) & (after > 1.1 * before)))
+    return bool(after.max() > max(FLOOR_M, 1.1 * before.max()))      # the worst one counts: a repair may cost a foot a little
 
 
 def _blur(q, w, sigma):

@@ -206,8 +206,12 @@ def _orient_and_ground_clip(clip, sk, auto_front=False, per_frame_ground=True, l
         fwd = np.cross(p_ls - p_rs, np.array([0.0, 1.0, 0.0], dtype=np.float64))
         fn = float(np.linalg.norm(fwd))
         side = snaps.path(clip, sk, roles_map["l_shoulder"]) - snaps.path(clip, sk, roles_map["r_shoulder"])
-        away = float(np.mean(side[:, 0] < 0.0))          # share of the clip facing -Z; a move may only START turned away
-        if fn > 1e-5 and (fwd[2] / fn) < -0.35 and away > 0.5:
+        faces = side[:, 0] / np.maximum(np.hypot(side[:, 0], side[:, 2]), 1e-9)       # +1 = to +Z, -1 = away
+        turn = fn > 1e-5 and (fwd[2] / fn) < -0.35 and float(np.mean(faces < 0.0)) > 0.5      # it may only START turned away
+        go = float(clip.tracks[0]["t"][-1][2] - clip.tracks[0]["t"][0][2])
+        if auto_front == "travel" and abs(go) > 0.5 and abs(faces[-1]) > 0.35 and go * faces[-1] > 0:
+            turn = go < 0              # a game move that goes somewhere and ends facing there: that way is its front
+        if turn:
             q_flip = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float64)
             rt0 = sk.rest_t[0]
             tr0 = np.asarray(clip.tracks[0]["t"], dtype=np.float64).copy()
@@ -386,7 +390,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     # so exported Kenshi .skeletons never float above the ground plane and previews face the key light.
     is_gvhmr = (report.get("ingest") == "video_gvhmr") or os.path.basename(src_path).lower().endswith("_ref.glb")
     report["grounding"] = _orient_and_ground_clip(
-        clip, m.skeleton, auto_front=is_gvhmr,
+        clip, m.skeleton, auto_front="travel" if is_gvhmr and report.get("ingest") != "video_gvhmr" else is_gvhmr,
         per_frame_ground=not bool(amor_window),
         lock_stance_legs=bool(lock_stance_legs),
     )
