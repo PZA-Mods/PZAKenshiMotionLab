@@ -362,12 +362,14 @@ def lock_offhand(clip, sk, hilt_offset_m=-0.18, lock_weight=0.85, near_m=0.30):
     return rep.get("offhand_2h_lock")
 
 
-def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0.85, near_m=0.30):
+def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0.85, near_m=0.30, hands="source", handle="sword"):
     """Apply wrist-alignment hand-grip preset (`relaxed`, `fist`, `cig`, `1h`, `2h`).
 
     Because Kenshi's Bip01 skeleton has leaf Hand bones (no individual finger bones),
     clean hand appearance comes from anatomical wrist alignment + (for `2h`) pinning
     `Bip01 L Hand` onto the 2H weapon hilt along `Bip01 Prop2`'s handle axis.
+    hands: with `2h`, "source" holds only where the move has the hand near the handle; "always" makes the whole move
+    two-handed (two_hands.always, `handle` = "sword" or "pole").
     """
     grip = str(grip).strip().lower()
     if grip not in GRIP_MODES:
@@ -424,7 +426,10 @@ def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0
     }
 
     # 2. For `2h` grip: 2-bone analytical IK pinning Bip01 L Hand onto the 2H weapon hilt
-    if grip == "2h":
+    if grip == "2h" and hands == "always":
+        from . import two_hands
+        rep["two_hands"] = two_hands.always(clip, sk, handle)
+    elif grip == "2h":
         lock = lock_offhand(clip, sk, hilt_offset_m, lock_weight, near_m)
         if lock: rep["offhand_2h_lock"] = lock
 

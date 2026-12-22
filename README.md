@@ -309,6 +309,23 @@ blender -b --factory-startup --python tools/blender_check.py -- out/my_creature/
   `--ground-wings folded` (wings stay folded on the ground and spread for flight).
 - **Materials:** Kenshi has no metallic-roughness; colour and normal maps carry over.
 
+### Big weapons in two hands (`motionlab auto --two-hands`)
+
+With `--grip 2h`, `motionlab auto` puts the left hand on the handle where the source move has it near, and lets it go
+where the move swings one-handed. That is `--two-hands source`, the default. `--two-hands always` turns a one-handed
+swing into a two-handed one: both palms stay on the handle for the whole move. The chest, left shoulder and weapon give
+way a little (smoothly, over the whole clip); the pelvis, legs and feet stay as they were.
+
+```bash
+python -m motionlab auto heavy_swing.glb -o out/heavy_swing --grip 2h --two-hands always
+```
+
+`--handle sword` (default) holds the left hand 13-25 cm behind the right one. `--handle pole` holds it 24-62 cm ahead,
+the way Kenshi's own polearm clips do; it is the default with `--weapon polearm`. The report's `two_hands` part says how
+much of the move is held, the widest gap between palm and handle, and how far the blade moved from the source. Look at
+the clip too: a move that swings with a fully stretched arm loses some reach. Test: `python tests/test_two_hands.py`
+(a made-up body, no game files).
+
 ## Known gaps (beta)
 
 - **Not tried in Kenshi yet.** The clips are checked in Blender and by our own tests; the trip through Kenshi IO into

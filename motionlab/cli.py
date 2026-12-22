@@ -333,7 +333,7 @@ def cmd_auto(a):
         moving_cam=a.moving_cam, strict_conf=a.strict_conf, mirror=a.mirror,
         make_gif=not a.no_gif, skip_footskate=a.no_footskate, skip_masked_spans=a.no_masked_spans,
         weapon=a.weapon, blend_idle=a.blend_idle, idle_pose=a.idle_pose, loop=a.loop, grip=a.grip,
-        lock_stance_legs=a.lock_stance_legs,
+        lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle,
     )
 
 
@@ -486,6 +486,10 @@ def main(argv=None):
                     help='close start-to-end rotational/vertical seam for seamless cyclic looping')
     au.add_argument('--grip', choices=('relaxed', 'fist', 'cig', '1h', '2h'),
                     help='apply wrist alignment preset (+ 2-bone off-hand hilt IK lock for 2h)')
+    au.add_argument('--two-hands', choices=('source', 'always'), default='source', dest='two_hands',
+                    help='with --grip 2h: "source" (default) keeps the left hand on the handle only where the move has it near; "always" makes a one-handed move two-handed by turning chest, shoulder and weapon a little')
+    au.add_argument('--handle', choices=('sword', 'pole'),
+                    help='for --two-hands always: left hand behind the right one (sword, default) or half a metre ahead of it (pole; default with --weapon polearm)')
     au.add_argument('--lock-stance-legs', action='store_true', dest='lock_stance_legs',
                     help='stabilize lower-body leg joints to a planted standing stance (for upper-body idles)')
 

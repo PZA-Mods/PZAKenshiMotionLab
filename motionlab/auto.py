@@ -297,7 +297,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
              moving_cam=False, strict_conf=False, mirror=False, make_gif=True,
              skip_footskate=False, skip_masked_spans=False, weapon=None,
              blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None,
-             lock_stance_legs=False):
+             lock_stance_legs=False, two_hands="source", handle=None):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline."""
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(src_path))[0]
@@ -383,11 +383,14 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
 
     # Stage 7.6: Optional hand-grip / 2H off-hand IK lock + seamless idle blending / loop closure
     # Also always enforce the Bip01 Prop2 palm-lock quality gate when a preview weapon is attached.
-    effective_grip = grip or ("1h" if weapon else None)
+    if two_hands == "always" and grip not in (None, "2h"):
+        raise ValueError(f"--two-hands always needs --grip 2h, not {grip}")
+    effective_grip = grip or ("2h" if two_hands == "always" else "1h" if weapon else None)
     if effective_grip or (blend_idle and float(blend_idle) > 0.0) or loop:
         from . import polish
         if effective_grip:
-            report["grip"] = polish.apply_hand_grip(clip, m.skeleton, grip=effective_grip)
+            report["grip"] = polish.apply_hand_grip(clip, m.skeleton, grip=effective_grip, hands=two_hands,
+                                                    handle=handle or ("pole" if "polearm" in str(weapon).lower() else "sword"))
         if loop:
             report["loop"] = polish.close_loop(clip, m.skeleton)
         if blend_idle and float(blend_idle) > 0.0:
