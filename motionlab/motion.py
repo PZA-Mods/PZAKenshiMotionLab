@@ -470,7 +470,8 @@ class Driver:
         if 'body_rot' in spec:
             chain = [r.b(n) for n in self.map.get('spine_chain', []) if n in r.idx]
             if len(chain) > 1:                                    # a bend spreads over the whole back, not one joint
-                part = mx.q_slerp(mx.q_identity(), spec['body_rot'], 1.0 / len(chain))
+                part = (mx.q_exp(np.asarray(spec['body_vec']) / len(chain)) if 'body_vec' in spec      # past a half turn: which way round
+                        else mx.q_slerp(mx.q_identity(), spec['body_rot'], 1.0 / len(chain)))
                 for b in chain: q[b] = r.local_from_world_delta(b, part)
             else: q[body] = r.local_from_world_delta(body, spec['body_rot'])
         if 'body_offset' in spec: t[body] = r.rest_t[body] + spec['body_offset']

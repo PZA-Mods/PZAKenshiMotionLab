@@ -18,7 +18,7 @@ import subprocess
 import sys
 import numpy as np
 
-from . import amor, anatomy_critic as ac, bake, curves, existing, footskate, gltf, grip as grip_hold, kenshi_export, mathx as mx, motion, passes, skinned_retarget as sr
+from . import amor, anatomy_critic as ac, bake, curves, existing, footskate, gltf, grip as grip_hold, kenshi_export, mathx as mx, motion, passes, reference, skinned_retarget as sr, snaps
 from .ogre import load as ogre_load
 
 # Standard Kenshi relative race mesh/skeleton paths (resolved against --kenshi-dir or Steam default)
@@ -205,7 +205,9 @@ def _orient_and_ground_clip(clip, sk, auto_front=False, per_frame_ground=True, l
         p_rs = W0[roles_map["r_shoulder"]][:3, 3]
         fwd = np.cross(p_ls - p_rs, np.array([0.0, 1.0, 0.0], dtype=np.float64))
         fn = float(np.linalg.norm(fwd))
-        if fn > 1e-5 and (fwd[2] / fn) < -0.35:
+        side = snaps.path(clip, sk, roles_map["l_shoulder"]) - snaps.path(clip, sk, roles_map["r_shoulder"])
+        away = float(np.mean(side[:, 0] < 0.0))          # share of the clip facing -Z; a move may only START turned away
+        if fn > 1e-5 and (fwd[2] / fn) < -0.35 and away > 0.5:
             q_flip = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float64)
             rt0 = sk.rest_t[0]
             tr0 = np.asarray(clip.tracks[0]["t"], dtype=np.float64).copy()
@@ -362,8 +364,16 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     # Stage 6: Multi-pass log-space limb smoothing
     amor.smooth_clip_limbs(clip, m.skeleton, passes=2, sigma=1.0)
 
+    roles_ = reference.roles(m.skeleton)
     # Stage 7: Layer 2 Recursive Anatomy Critic & Wrist/Elbow Repair
+    hands = {s: roles_[s + "_hand"] for s in "lr" if s + "_hand" in roles_}
+    before = {s: snaps.jumps(clip, m.skeleton, b) for s, b in hands.items()}
     anat = ac.repair_clip_recursive(clip, m.skeleton)
+    if len(hands) == 2:      # the repair turns single frames; no hand may jump more after it than before it
+        report["arms_eased"] = snaps.ease_arms(clip, m.skeleton, before, lambda: ac.repair_clip_recursive(clip, m.skeleton),
+                                               lambda: ac.grade_clip(clip, m.skeleton)["total_violations"])
+        after = ac.grade_clip(clip, m.skeleton, margin_deg=5.0)
+        anat = dict(anat, after=after, passed=after["passed"])
     report["anatomy"] = {
         "passed": anat["passed"],
         "passes_run": anat["passes_run"],

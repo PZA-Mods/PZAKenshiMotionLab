@@ -75,9 +75,15 @@ def extract(path, fps=30):
     )
     reach = {s: float(np.linalg.norm(P(Wr, s + '_elbow') - P(Wr, s + '_shoulder')) +
                       np.linalg.norm(P(Wr, s + '_hand') - P(Wr, s + '_elbow'))) for s in 'lr'}
+    # Pelvis: its place against the first spine bone shows how it is turned, but only when that bone hangs off it. Some game rigs
+    # hang both off a root instead, and there the two stay above each other while the body rolls: take the pelvis bone's own turn.
+    up = R['spine']
+    while up >= 0 and up != R['hips']: up = sk.parents[up]
+    own_turn = up < 0
+    pel_rest = _frame(al(P(Wr, 'l_thigh') - P(Wr, 'r_thigh')), al(P(Wr, 'spine') - P(Wr, 'hips'))); hips_rest = Rw(Wr, 'hips')
     def frames(W):
         g = {r: al(P(W, r)) for r in R}
-        pel = _frame(g['l_thigh'] - g['r_thigh'], g['spine'] - g['hips'])
+        pel = Rw(W, 'hips') @ hips_rest.T @ pel_rest if own_turn else _frame(g['l_thigh'] - g['r_thigh'], g['spine'] - g['hips'])
         chest = _frame(g['l_shoulder'] - g['r_shoulder'], g['neck'] - g['chest'])
         head = Rw(W, 'head')
         feet = {s: _frame(pel[:, 0], g[s + '_toe'] - g[s + '_foot']) for s in 'lr'}
@@ -226,10 +232,21 @@ def curve_clip(drv, cur, name, note='retargeted from a reference clip'):
                 q_off_f = mx.q_between(mx.q_rotate(q_off_u, tgt_f), ref_f)
                 arm_offsets[e['side']] = (q_off_u, mx.norm(mx.q_mul(q_off_f, q_off_u)))
 
+    # Chest against pelvis as a rotation vector that follows on from frame to frame. In a tight roll the two are half a turn apart,
+    # and "the short way round" would flip every spine bone from one side to the other within a frame.
+    turn = [mx.q_log(mx.q_mul(mx.q_conj(a), b)) for a, b in zip(cur['q_pel'], cur['q_chest'])]
+    for k in range(1, len(turn)):
+        v = turn[k]; a = float(np.linalg.norm(v))
+        if a > 1e-6:
+            turn[k] = min((u for u in (v, v * (1.0 - 2.0 * np.pi / a)) if np.linalg.norm(u) < 1.2 * np.pi),      # never wound up
+                          key=lambda u: float(np.linalg.norm(u - turn[k - 1])))
+    turn = np.array(turn)
+
     def fn(t, T):
         p = _at(cur, 'pelvis', t)
         qp = _at(cur, 'q_pel', t); qc = _at(cur, 'q_chest', t); qh = _at(cur, 'q_head', t)
         sp = {'root_offset': (p[0] * H_stride, g0 + p[1] * H_vert - P0[1], p[2] * H_stride), 'root_rot': qp,
+              'body_vec': np.array([np.interp(t, cur['t'], turn[:, i]) for i in range(3)]),
               'body_rot': mx.norm(mx.q_mul(mx.q_conj(qp), qc)), 'head_rot': mx.norm(mx.q_mul(mx.q_conj(qc), qh)),
               'knee_floor': 0.035 * Hu, 'body_floor': 0.03 * Hu, 'feet': {'_stance': set()},
               'leg_bend': {}, 'foot_delta': {}, 'hand_floor': 0.03 * Hu}

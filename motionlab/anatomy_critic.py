@@ -448,9 +448,11 @@ def repair_masked_spans(clip, sk, impact_frames=None, max_span_frames=4, limb_sn
     Returns report dict with spans repaired and before/after quality indicator counts.
     """
     T = len(clip.times)
+    from . import snaps
     before = frame_quality_indicator(clip, sk, impact_frames=impact_frames)
     spans = before["spans"]
     repaired_spans = []
+    undone = 0
 
     for i0, i1 in spans:
         if i0 <= 0 or i1 >= T or (i1 - i0) > int(max_span_frames):
@@ -458,6 +460,8 @@ def repair_masked_spans(clip, sk, impact_frames=None, max_span_frames=4, limb_sn
         ia = i0 - 1
         ib = i1
         gap = ib - ia
+        was = snaps.worst(clip, sk, i0, i1)
+        kept = {bi: {k: np.array(v[i0:i1]) for k, v in tr.items() if k in "rt" and len(v) == T} for bi, tr in clip.tracks.items()}
         for bi, tr in clip.tracks.items():
             if "r" in tr and len(tr["r"]) == T:
                 qa, qb = tr["r"][ia], tr["r"][ib]
@@ -469,6 +473,12 @@ def repair_masked_spans(clip, sk, impact_frames=None, max_span_frames=4, limb_sn
                 for fi in range(i0, i1):
                     u = float(fi - ia) / float(gap)
                     tr["t"][fi] = (1.0 - u) * pa + u * pb
+        if snaps.worse(was, snaps.worst(clip, sk, i0, i1)):      # a fast roll is not a pop: the hands jump more with it "repaired"
+            for bi, old in kept.items():
+                for k, v in old.items():
+                    clip.tracks[bi][k][i0:i1] = v
+            undone += 1
+            continue
         repaired_spans.append([int(i0), int(i1)])
 
     # Per-bone non-root limb IK-singularity snap removal (catches 1..6 frame knee/elbow flips)
@@ -507,10 +517,15 @@ def repair_masked_spans(clip, sk, impact_frames=None, max_span_frames=4, limb_sn
                         if float(np.dot(qa, qb)) < 0.0:
                             qb = -qb
                         span = i1 - i0 + 1
+                        was = snaps.worst(clip, sk, i0, i1, bi); kept = np.array(qs[i0:i1])
                         for k in range(i0, i1):
                             u = float(k - (i0 - 1)) / float(span)
                             qs[k] = mx.q_slerp(qa, qb, u)
-                        limb_snaps_fixed += (i1 - i0)
+                        if len(was) and snaps.worse(was, snaps.worst(clip, sk, i0, i1, bi)):
+                            qs[i0:i1] = kept
+                            undone += 1
+                        else:
+                            limb_snaps_fixed += (i1 - i0)
                 else:
                     t += 1
 
@@ -520,4 +535,5 @@ def repair_masked_spans(clip, sk, impact_frames=None, max_span_frames=4, limb_sn
         "after": after["counts"],
         "repaired_spans": repaired_spans,
         "limb_snaps_fixed": int(limb_snaps_fixed),
+        "undone": int(undone),
     }
