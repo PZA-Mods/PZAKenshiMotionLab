@@ -129,3 +129,21 @@ def settle(clip, sk, edge=5.0, target=None, edge_to=None, pole_to=None, loose=0.
     return {'blade_tilted_deg': [round(float(np.median(tilt)), 1), round(float(tilt.max()), 1), round(float(clip.times[int(tilt.argmax())]), 2)], 'shoulder_past_limit_max_deg': round(float(th._over(b2, SPARE).max()), 1),
             'hand_misses_its_place_max_m': round(float(np.linalg.norm(rh - rh2, axis=1).max()), 3),
             'edge_off_the_cut_deg': round(float(np.degrees(np.arccos(np.clip((z * cut).sum(-1)[hot], -1, 1))).mean()), 1)}
+
+
+def lead_edge(clip, sk, most=75.0, ease=.12):
+    """Roll the handle in the fist, in place, so that the cutting edge goes first while the blade is fast. The arm, the hand and the line of
+    the blade stay as they are: only the weapon bone turns, about its own length, at most `most` degrees, and eases in and out around the
+    cut (`ease`: seconds). For a blade with an edge and a move that nobody recorded; never for a thrust or a club. Returns numbers."""
+    if grip.PROP not in sk.names or len(clip.times) < 4: return None
+    p = sk.names.index(grip.PROP); R, P = th.world(clip, sk); W = R[p]; d, z = W[:, :, 1], W[:, :, 2]; dt = float(np.median(np.diff(clip.times))); T = len(W)
+    v = np.gradient(P[p] + .8 * d, dt, axis=0); v -= d * (v * d).sum(-1, keepdims=True); fast = np.linalg.norm(v, axis=1); hot = fast > .6 * fast.max()
+    need = np.unwrap(np.arctan2((np.cross(z, v) * d).sum(-1), (z * v).sum(-1))); k = int(fast.argmax()); need -= 2 * np.pi * np.round(need[k] / (2 * np.pi))      # the short way round at the cut
+    off = lambda a: np.degrees(np.abs((need - a + np.pi) % (2 * np.pi) - np.pi)); was = off(0.0)[hot].mean()
+    if fast.max() < EDGE_AT: return {'edge_off_before_deg': round(float(was), 1), 'edge_off_the_cut_deg': round(float(was), 1), 'rolled_max_deg': 0.0}
+    w = np.clip(fast / fast.max() / .5 - .6, 0, 1); n = np.arange(T)[:, None] - np.arange(T); G = np.exp(-.5 * (n * dt / ease) ** 2); g = np.exp(-.5 * (n * dt / (ease / 4)) ** 2)
+    near = (g @ (w * need)) / np.maximum(g @ w, 1e-9); wide = (G @ (w * need)) / np.maximum(G @ w, 1e-9); m = np.clip(g @ w / g.sum(1), 0, 1); hold = np.clip(1.6 * (G @ w) / G.sum(1), 0, 1)
+    a = np.clip(m * near + (1 - m) * wide, -np.radians(most), np.radians(most)) * hold; a = _smooth(a, 1); Wn = th.rot(d * a[:, None]) @ W
+    H = R[sk.parents[p]]; tr = clip.tracks.setdefault(p, {}); tr['r'] = th._quats(th._tr(H) @ Wn, np.asarray(sk.rest_q[p])); tr.setdefault('t', np.tile(np.asarray(sk.rest_t[p], float), (T, 1))); clip.loose_hold = True
+    return {'edge_off_before_deg': round(float(was), 1), 'edge_off_the_cut_deg': round(float(off(a)[hot].mean()), 1), 'rolled_max_deg': round(float(np.degrees(np.abs(a).max())), 1),
+            'roll_step_max_deg': round(float(np.degrees(np.abs(np.diff(a)).max())), 1)}

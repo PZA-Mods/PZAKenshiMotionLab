@@ -306,7 +306,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
              moving_cam=False, strict_conf=False, mirror=False, make_gif=True,
              skip_footskate=False, skip_masked_spans=False, weapon=None,
              blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None,
-             lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None):
+             lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None, lead_edge=False):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline."""
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(src_path))[0]
@@ -436,6 +436,10 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
             report["idle_blend"] = polish.blend_to_idle(
                 clip, m.skeleton, skel_path=skel_path, idle_name=idle_pose, blend_s=float(blend_idle)
             )
+
+    if lead_edge:      # a cut nobody recorded: the handle rolls in the fist so the edge goes first
+        from . import weapon_arm
+        report["edge"] = weapon_arm.lead_edge(clip, m.skeleton)
 
     if pace is not None:      # an attack for the game: its own clock (pace.retime takes the same words)
         from . import pace as pc
