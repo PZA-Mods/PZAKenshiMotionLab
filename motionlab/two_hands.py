@@ -204,8 +204,10 @@ def _quats(M, like):
 def always(clip, sk, handle='sword'):
     """Turn the move into a two-handed one, in place. Returns what it had to move, or None for a body without these bones."""
     if any(n not in sk.names for n in NAMES) or len(clip.times) < 4: return None
-    if handle not in HANDLES: raise ValueError(f'unknown handle {handle!r} (sword or pole)')
-    b = _Body(clip, sk, HANDLES[handle]); starts = []
+    if not isinstance(handle, str): h = tuple(float(x) for x in handle)      # (best, nearest, furthest) place of the left palm up the weapon
+    elif handle in HANDLES: h = HANDLES[handle]
+    else: raise ValueError(f'unknown handle {handle!r} (sword or pole)')
+    b = _Body(clip, sk, h); starts = []
     for turn in np.radians([0, 60, 120, 180, -120, -60]):                    # from which side the hand closes round the handle
         x = np.zeros((b.T, N)); x[:, ROUND] = turn; x[:, ALONG] = b.handle[0]; starts.append(_solve(b, x, 4)[::-1])
     x, c = min((_solve(b, x) for _, x in sorted(starts, key=lambda s: s[0])[:2]), key=lambda s: s[1]); o = b.pose(x); R = b.R; i = b.i; new = {}

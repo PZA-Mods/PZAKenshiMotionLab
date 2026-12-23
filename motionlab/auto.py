@@ -303,7 +303,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
              moving_cam=False, strict_conf=False, mirror=False, make_gif=True,
              skip_footskate=False, skip_masked_spans=False, weapon=None,
              blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None,
-             lock_stance_legs=False, two_hands="source", handle=None):
+             lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline."""
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(src_path))[0]
@@ -370,8 +370,21 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
         report["masked_spans"] = ac.repair_masked_spans(clip, m.skeleton)
 
     # Stage 6: Multi-pass log-space limb smoothing
-    amor.smooth_clip_limbs(clip, m.skeleton, passes=2, sigma=1.0)
-    if held:      # a sheet: the right arm chosen again for the weapon where the sheet has it, inside its joint limits
+    if smooth: amor.smooth_clip_limbs(clip, m.skeleton, passes=int(smooth), sigma=1.0)
+    slid = False
+    if own_weapon and held is None and "r_q_prop_w" in cur:
+        from . import weapon_arm
+        slid = weapon_arm.to_right_hand(cur) or own_weapon == "free"      # "free": a club has no edge to lead with
+    if own_weapon and held is None and handle == "source":
+        a = np.array(cur["l_on_prop"]); near = np.hypot(a[:, 0], a[:, 2]) < 0.16
+        if not near.any(): raise ValueError("the clip never has its left hand on the weapon")
+        best = float(np.median(a[near, 1])); handle = (best, best - 0.08, best + 0.08); report["left_hand_on_weapon_m"] = round(best, 2)
+    own = None
+    if own_weapon and held is None:
+        from . import weapon_arm
+        if "r_q_prop_w" not in cur: raise ValueError(f"{src_path} has no weapon bone to follow")
+        own = weapon_arm.from_source(clip, m.skeleton, cur)
+    elif held:      # a sheet: the right arm chosen again for the weapon where the sheet has it, inside its joint limits
         report["weapon_arm"] = weapon_arm.settle(clip, m.skeleton, target=held)
 
     roles_ = reference.roles(m.skeleton)
@@ -384,6 +397,9 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
                                                lambda: ac.grade_clip(clip, m.skeleton)["total_violations"])
         after = ac.grade_clip(clip, m.skeleton, margin_deg=5.0)
         anat = dict(anat, after=after, passed=after["passed"])
+    if own:      # a clip that carries its own weapon: the right arm holds ours just as it holds that one. After the repair, which would
+        held, edge_to, pole_to = own      # turn a high swing's shoulder back into its limits and take the blade along (95 degrees, measured)
+        report["weapon_arm"] = weapon_arm.settle(clip, m.skeleton, target=held, edge_to=None if slid else edge_to, pole_to=pole_to)
     report["anatomy"] = {
         "passed": anat["passed"],
         "passes_run": anat["passes_run"],
@@ -418,6 +434,10 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
                 clip, m.skeleton, skel_path=skel_path, idle_name=idle_pose, blend_s=float(blend_idle)
             )
 
+    if pace is not None:      # an attack for the game: its own clock (pace.retime takes the same words)
+        from . import pace as pc
+        report["pace"] = pc.retime(clip, m.skeleton, **pace)
+
     # Overall PASS/FAIL gate
     report["frames"] = len(clip.times)
     report["length_s"] = round(float(clip.times[-1]), 3)
@@ -432,7 +452,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
         skel_out = os.path.join(out_dir, f"{clip_name}.skeleton")
         with open(skel_path, "rb") as f:
             sb = f.read()
-        anims, _ = kenshi_export.build(glb_out, skel_path, prefix="pza_")
+        anims, _ = kenshi_export.build(glb_out, skel_path, prefix="pza_", fps=60.0 if pace is not None else 30.0)
         kenshi_export.write_skeleton(sb, anims, skel_out)
         outputs["skeleton"] = skel_out
 

@@ -116,7 +116,7 @@ def extract(path, fps=30):
             cur[s + '_' + k] = []
     has_r_weapon = 'r_weapon' in R
     if has_r_weapon:
-        cur['r_q_prop_w'] = []
+        cur['r_q_prop_w'] = []; cur['r_prop_off'] = []; cur['l_on_prop'] = []
     for t in ts:
         W = sk.world(sample_read_clip(sk, clip, float(t)))
         g, pel, chest, head, feet, arms = frames(W)
@@ -124,7 +124,8 @@ def extract(path, fps=30):
         cur['pelvis'].append(p / H)
         cur['q_pel'].append(_q(pel @ pel0.T)); cur['q_chest'].append(_q(chest @ chest0.T)); cur['q_head'].append(_q(head @ head0.T))
         if has_r_weapon:
-            cur['r_q_prop_w'].append(_q(Rw(W, 'r_weapon')))
+            Q = Rw(W, 'r_weapon'); cur['r_q_prop_w'].append(_q(Q)); cur['r_prop_off'].append((g['r_weapon'] - g['r_hand']) / reach['r'])
+            cur['l_on_prop'].append(Q.T @ (g['l_hand'] - g['r_weapon']))       # the left wrist as the weapon sees it (metres of the reference)
         for s in 'lr':
             f = g[s + '_foot'] - o; f[1] = g[s + '_foot'][1] - ground
             cur[s + '_foot'].append(f / H)
@@ -156,6 +157,7 @@ def extract(path, fps=30):
         ankle_map = {'l': ank_l, 'r': ank_r}
         foot_rest_map = {s: (g0[s + '_foot'] - g0['hips']) / H for s in 'lr'}
     out = {'t': ts, 'length': float(ts[-1]), 'H': H, 'leg_ratio': leg_len / max(H, 1e-6),
+           'reach_r': reach['r'],
            'ankle': ankle_map,
            'foot_rest': foot_rest_map,
            'arm_rest_dir': arm_rest_dir}

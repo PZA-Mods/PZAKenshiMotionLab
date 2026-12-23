@@ -58,9 +58,30 @@ def held(clip, sk):
     R, P = th.world(clip, sk); p = sk.names.index(grip.PROP); return R[p].copy(), P[p].copy()
 
 
-def settle(clip, sk, edge=5.0, target=None):
+def to_right_hand(cur, blade=1, far=.2):
+    """Some sets hang the weapon on the left hand or on the middle of a shaft. Ours always starts at the right hand: slide the reference's weapon
+    along its own length until it does, in place. True when it had to (the hand is then free to turn on the shaft)."""
+    o = np.asarray(cur['r_prop_off']); y = np.array([mx.q_to_m3(mx.norm(q))[:, blade] for q in cur['r_q_prop_w']]); a = (o * y).sum(1)
+    if float(np.median(np.linalg.norm(o, axis=1))) * cur['reach_r'] < far: return False
+    cur['r_prop_off'] = o - y * a[:, None]; L = np.array(cur['l_on_prop']); L[:, blade] += a * cur['reach_r']; cur['l_on_prop'] = L
+    return True
+
+
+def from_source(clip, sk, cur, blade=1, edge=0):
+    """The weapon of the reference clip itself, as settle() wants it: (target, edge direction, elbow direction). blade, edge: which axes
+    of the reference's weapon bone run along the blade and to its cutting edge (FromSoftware people: +Y and +X)."""
+    M = np.array([mx.q_to_m3(mx.norm(q)) for q in cur['r_q_prop_w']]); T = len(clip.times)
+    if len(M) != T: raise ValueError(f'the clip has {T} frames, its reference {len(M)}')
+    R, P = th.world(clip, sk); i = {n: sk.names.index(n) for n in th.NAMES}; sh, el, ha = (P[i['Bip01 R ' + b]] for b in ('UpperArm', 'Forearm', 'Hand'))
+    arm = float(np.linalg.norm(sk.rest_t[i['Bip01 R Forearm']]) + np.linalg.norm(sk.rest_t[i['Bip01 R Hand']]))
+    y, z = M[:, :, blade], M[:, :, edge]; W = np.stack([np.cross(y, z), y, z], -1)
+    return (W, ha + np.asarray(cur['r_prop_off']) * arm), z, np.asarray(cur['r_elbow'])
+
+
+def settle(clip, sk, edge=5.0, target=None, edge_to=None, pole_to=None):
     """Choose the right arm of a weapon clip, in place. edge: how much the cutting edge matters; target: held() of the clip as the
-    sheet made it, when other passes have moved the arm since. Returns numbers, or None for a body without these bones."""
+    sheet made it, when other passes have moved the arm since. edge_to, pole_to: where the edge and the elbow point in a clip that
+    knows both (from_source); without them they are chosen. Returns numbers, or None for a body without these bones."""
     if any(n not in sk.names for n in th.NAMES) or len(clip.times) < 4: return None
     R, P = th.world(clip, sk); i = {n: sk.names.index(n) for n in th.NAMES}; T = len(clip.times); dt = float(np.median(np.diff(clip.times)))
     W, w = target or (R[i[grip.PROP]], P[i[grip.PROP]]); d = W[:, :, 1]; sh = P[i['Bip01 R UpperArm']]; K = R[i['Bip01 R Clavicle']]; C = R[i['Bip01 Spine2']]
@@ -72,10 +93,11 @@ def settle(clip, sk, edge=5.0, target=None):
     v = np.gradient(w + .8 * d, dt, axis=0) if T > 2 else np.zeros_like(w); v -= d * (v * d).sum(-1, keepdims=True); fast = np.linalg.norm(v, axis=1)
     lead = edge * np.clip(fast / EDGE_AT - .5, 0, 1); cut = th._unit(v)
     like = np.cross(d, np.cross(up, d)); like = th._unit(like)                                       # a start for the turn: edge up
+    if edge_to is not None: like = th._unit(edge_to - d * (edge_to * d).sum(-1, keepdims=True))
     def arm(turn, swing):                                                                              # (T, ...) angles
         s = (slice(None),) + (None,) * (turn.ndim - 1); dd, ll = np.broadcast_to(d[s], turn.shape + (3,)), np.broadcast_to(like[s], turn.shape + (3,))
         z = th._ap(th.rot(dd * turn[..., None]), ll); Wn = np.stack([np.cross(dd, z), dd, z], -1); H = Wn @ HB.T
-        rh = w[s] - th._ap(H, ht); ax = th._unit(rh - sh[s]); pole = .9 * out[s] - .75 * up[s] + .25 * zr[s]
+        rh = w[s] - th._ap(H, ht); ax = th._unit(rh - sh[s]); pole = .9 * out[s] - .75 * up[s] + .25 * zr[s] if pole_to is None else pole_to[s]
         pole = pole - ax * (pole * ax).sum(-1, keepdims=True); pole = th._ap(th.rot(ax * swing[..., None]), th._unit(pole))
         el, rh2 = th._elbow(np.broadcast_to(sh[s], rh.shape), rh, lu, lf, pole); U, F = th._limb(sh[s], el, rh2, -pole)
         return z, H, el, rh, rh2, U, F
@@ -86,6 +108,8 @@ def settle(clip, sk, edge=5.0, target=None):
     off2 = np.linalg.norm(mid - up[s3] * (mid * up[s3]).sum(-1, keepdims=True), axis=-1)
     cost = (bad / 5) ** 2 + (bad2 / 6) ** 2 + (far / 70) ** 2 + (th._over(.20, off) / .03) ** 2 + (th._over(.17, off2) / .03) ** 2 + (B / 1.4) ** 2
     cost = cost + (np.linalg.norm(rh - rh2, axis=-1) / .03) ** 2 + 3.0 * lead[s3] * (1 - (z * cut[s3]).sum(-1))
+    if edge_to is not None: cost = cost + 8.0 * (1 - np.cos(A)) - 3.0 * lead[s3] * (1 - (z * cut[s3]).sum(-1))
+    if pole_to is not None: cost = cost + (B / .6) ** 2
     way = _path(cost, (True, False), (.15, .15)); turn = _smooth(np.unwrap(tg[way[:, 0]])); swing = _smooth(sg[way[:, 1]])
     z, H, el, rh, rh2, U, F = arm(turn, swing); H = F @ _inside(th._tr(F) @ H, rest['r_hand'], lim['r_hand']); Q = th._quats(H, np.array([0., 0, 0, 1]))
     H = np.array([mx.q_to_m3(mx.norm(x)) for x in _smooth(Q, 1)]); Wn = H @ HB; z = Wn[:, :, 2]; tilt = np.degrees(np.arccos(np.clip((Wn[:, :, 1] * d).sum(-1), -1, 1)))
