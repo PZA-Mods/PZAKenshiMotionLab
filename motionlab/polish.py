@@ -362,7 +362,7 @@ def lock_offhand(clip, sk, hilt_offset_m=-0.18, lock_weight=0.85, near_m=0.30):
     return rep.get("offhand_2h_lock")
 
 
-def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0.85, near_m=0.30, hands="source", handle="sword"):
+def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0.85, near_m=0.30, hands="source", handle="sword", wrists=True):
     """Apply wrist-alignment hand-grip preset (`relaxed`, `fist`, `cig`, `1h`, `2h`).
 
     Because Kenshi's Bip01 skeleton has leaf Hand bones (no individual finger bones),
@@ -370,6 +370,7 @@ def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0
     `Bip01 L Hand` onto the 2H weapon hilt along `Bip01 Prop2`'s handle axis.
     hands: with `2h`, "source" holds only where the move has the hand near the handle; "always" makes the whole move
     two-handed (two_hands.always, `handle` = "sword" or "pole").
+    wrists: False leaves the wrists alone (a move whose wrists were chosen for the weapon: weapon_arm.settle).
     """
     grip = str(grip).strip().lower()
     if grip not in GRIP_MODES:
@@ -393,7 +394,7 @@ def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0
     wrists_adjusted = []
     for (role, w_rest) in (("l_hand", wrist_blend[0]), ("r_hand", wrist_blend[1])):
         bi = roles_map.get(role)
-        if bi is None or bi not in clip.tracks or "r" not in clip.tracks[bi]:
+        if not wrists or bi is None or bi not in clip.tracks or "r" not in clip.tracks[bi]:
             continue
         q_rest = mx.norm(sk.rest_q[bi])
         qs = np.asarray(clip.tracks[bi]["r"], dtype=np.float64).copy()

@@ -1,0 +1,100 @@
+# PZA's Kenshi Motion Lab - the right arm of a move written as a sheet. Author: PZA. GPLv3 or later.
+#
+# A sheet says where the weapon hand goes and where the blade points. That leaves two things open: how the weapon is turned
+# about its own length, and which way the elbow swings. Left to chance the wrist ends up folded backwards, and the joint-limit
+# repair then has to swing the blade away (measured: up to 125 degrees off the sheet). Here both are chosen for the whole clip
+# at once: the wrist and shoulder stay inside their limits, the elbow stays out of the body, the edge leads while the blade is
+# fast, and nothing jumps. Where the sheet asks for more than a wrist can do (a blade in line with a straight arm), the blade lags behind by
+# as little as it takes; the numbers say how much.
+import numpy as np
+from . import anatomy_critic as ac, grip, mathx as mx, two_hands as th
+
+TURNS, SWINGS = 48, 24                  # the angles tried: about the handle, and of the elbow about the shoulder - wrist line
+ROLE = {'r_shoulder': ('Bip01 R Clavicle', 'Bip01 R UpperArm'), 'r_hand': ('Bip01 R Forearm', 'Bip01 R Hand')}
+SPARE = 6.0                             # degrees kept free before a limit
+EDGE_AT = 5.0                           # m/s at a point 0.8 m up the blade: from half of this on the edge begins to lead
+
+
+def _outside(rel, rest, b):
+    """Degrees a joint is past its limits, and how far it is from rest. rel (..., 3, 3): child in its parent."""
+    D = th._tr(rest) @ rel; tw, sure = th._twist(D); tw = np.degrees(tw)
+    sw = np.degrees(np.arccos(np.clip(D[..., 0, 0], -1, 1))); tot = np.degrees(np.arccos(np.clip((np.trace(D, axis1=-2, axis2=-1) - 1) / 2, -1, 1)))
+    o = th._over; return sure * (o(tw, b[1] - SPARE) + o(b[0] + SPARE, tw)) + o(sw, b[2] - SPARE) + o(tot, b[3] - SPARE), tot
+
+
+def _inside(rel, rest, b):
+    """rel with its joint brought back inside the limits (n, 3, 3)."""
+    out = []
+    for D in th._tr(rest) @ rel:
+        qs, _, tw, sw = ac.swing_twist_decompose(mx.m3_to_q(D), np.array([1.0, 0, 0])); lo, hi, sm, tm = (np.radians(x) for x in b[:4]); e = np.radians(SPARE / 2)
+        if sw > sm - e: qs = mx.q_exp(mx.q_log(qs) * ((sm - e) / sw))
+        q = mx.q_mul(qs, mx.q_axis_angle([1, 0, 0], float(np.clip(tw, lo + e, hi - e)))); v = mx.q_log(q); n = float(np.linalg.norm(v))
+        out.append(mx.q_to_m3(mx.q_exp(v * min(1.0, (tm - e) / max(n, 1e-9)))))
+    return rest @ np.array(out)
+
+
+def _path(C, wrap, k):
+    """The cheapest way through the grid costs C (T, A, B); a step costs k * steps^2 on each axis. wrap: is the axis a circle."""
+    T, A, B = C.shape
+    def step(n, w, kk):
+        d = np.abs(np.arange(n)[:, None] - np.arange(n)); d = np.minimum(d, n - d) if w else d; return kk * d.astype(float) ** 2
+    SA, SB = step(A, wrap[0], k[0]), step(B, wrap[1], k[1]); V = C[0]; back = []
+    for t in range(1, T):
+        x = V[:, None, :] + SA[:, :, None]; ia = x.argmin(0); x = x.min(0)                         # over the old turn, then the old swing
+        y = x[:, :, None] + SB[None]; ib = y.argmin(1); back.append((ia, ib)); V = y.min(1) + C[t]
+    a, b = np.unravel_index(int(V.argmin()), V.shape); out = [(a, b)]
+    for ia, ib in reversed(back): b = ib[a, b]; a = ia[a, b]; out.append((a, b))
+    return np.array(out[::-1])
+
+
+def _smooth(a, n=2):
+    for _ in range(n):
+        p = np.pad(a, [(1, 1)] + [(0, 0)] * (a.ndim - 1), mode='edge'); a = .25 * p[:-2] + .5 * p[1:-1] + .25 * p[2:]
+    return a
+
+
+def held(clip, sk):
+    """Where the weapon is in every frame: (turn (T,3,3), place (T,3))."""
+    R, P = th.world(clip, sk); p = sk.names.index(grip.PROP); return R[p].copy(), P[p].copy()
+
+
+def settle(clip, sk, edge=5.0, target=None):
+    """Choose the right arm of a weapon clip, in place. edge: how much the cutting edge matters; target: held() of the clip as the
+    sheet made it, when other passes have moved the arm since. Returns numbers, or None for a body without these bones."""
+    if any(n not in sk.names for n in th.NAMES) or len(clip.times) < 4: return None
+    R, P = th.world(clip, sk); i = {n: sk.names.index(n) for n in th.NAMES}; T = len(clip.times); dt = float(np.median(np.diff(clip.times)))
+    W, w = target or (R[i[grip.PROP]], P[i[grip.PROP]]); d = W[:, :, 1]; sh = P[i['Bip01 R UpperArm']]; K = R[i['Bip01 R Clavicle']]; C = R[i['Bip01 Spine2']]
+    HB, ht = mx.q_to_m3(sk.rest_q[i[grip.PROP]]), np.asarray(sk.rest_t[i[grip.PROP]], float)
+    rest = {k: mx.q_to_m3(sk.rest_q[i[c]]) for k, (_, c) in ROLE.items()}; pri = ac.load_prior()['roles']; lim = {k: ac._role_bounds(k, pri, 0.0) for k in ROLE}
+    lu, lf = (float(np.linalg.norm(sk.rest_t[i['Bip01 R ' + b]])) for b in ('Forearm', 'Hand'))
+    pv, nk = P[i['Bip01 Pelvis']], P[i['Bip01 Neck']]; up = nk - pv; up /= np.linalg.norm(up, axis=1, keepdims=True)
+    out = th._unit(sh - P[i['Bip01 L UpperArm']]); zr = -R[i['Bip01 R UpperArm']][:, :, 2]
+    v = np.gradient(w + .8 * d, dt, axis=0) if T > 2 else np.zeros_like(w); v -= d * (v * d).sum(-1, keepdims=True); fast = np.linalg.norm(v, axis=1)
+    lead = edge * np.clip(fast / EDGE_AT - .5, 0, 1); cut = th._unit(v)
+    like = np.cross(d, np.cross(up, d)); like = th._unit(like)                                       # a start for the turn: edge up
+    def arm(turn, swing):                                                                              # (T, ...) angles
+        s = (slice(None),) + (None,) * (turn.ndim - 1); dd, ll = np.broadcast_to(d[s], turn.shape + (3,)), np.broadcast_to(like[s], turn.shape + (3,))
+        z = th._ap(th.rot(dd * turn[..., None]), ll); Wn = np.stack([np.cross(dd, z), dd, z], -1); H = Wn @ HB.T
+        rh = w[s] - th._ap(H, ht); ax = th._unit(rh - sh[s]); pole = .9 * out[s] - .75 * up[s] + .25 * zr[s]
+        pole = pole - ax * (pole * ax).sum(-1, keepdims=True); pole = th._ap(th.rot(ax * swing[..., None]), th._unit(pole))
+        el, rh2 = th._elbow(np.broadcast_to(sh[s], rh.shape), rh, lu, lf, pole); U, F = th._limb(sh[s], el, rh2, -pole)
+        return z, H, el, rh, rh2, U, F
+    tg = np.arange(TURNS) * 2 * np.pi / TURNS; sg = np.radians(np.linspace(-100, 100, SWINGS)); A = np.broadcast_to(tg[None, :, None], (T, TURNS, SWINGS)); B = np.broadcast_to(sg[None, None], A.shape)
+    z, H, el, rh, rh2, U, F = arm(A, B); s3 = (slice(None), None, None)
+    bad, far = _outside(th._tr(F) @ H, rest['r_hand'], lim['r_hand']); bad2, far2 = _outside(th._tr(K[s3]) @ U, rest['r_shoulder'], lim['r_shoulder'])
+    q = el - pv[s3]; off = np.linalg.norm(q - up[s3] * (q * up[s3]).sum(-1, keepdims=True), axis=-1); mid = .5 * (el + rh2) - pv[s3]
+    off2 = np.linalg.norm(mid - up[s3] * (mid * up[s3]).sum(-1, keepdims=True), axis=-1)
+    cost = (bad / 5) ** 2 + (bad2 / 6) ** 2 + (far / 70) ** 2 + (th._over(.20, off) / .03) ** 2 + (th._over(.17, off2) / .03) ** 2 + (B / 1.4) ** 2
+    cost = cost + (np.linalg.norm(rh - rh2, axis=-1) / .03) ** 2 + 3.0 * lead[s3] * (1 - (z * cut[s3]).sum(-1))
+    way = _path(cost, (True, False), (.15, .15)); turn = _smooth(np.unwrap(tg[way[:, 0]])); swing = _smooth(sg[way[:, 1]])
+    z, H, el, rh, rh2, U, F = arm(turn, swing); H = F @ _inside(th._tr(F) @ H, rest['r_hand'], lim['r_hand']); Q = th._quats(H, np.array([0., 0, 0, 1]))
+    H = np.array([mx.q_to_m3(mx.norm(x)) for x in _smooth(Q, 1)]); Wn = H @ HB; z = Wn[:, :, 2]; tilt = np.degrees(np.arccos(np.clip((Wn[:, :, 1] * d).sum(-1), -1, 1)))
+    new = {'Bip01 R UpperArm': U, 'Bip01 R Forearm': F, 'Bip01 R Hand': H}
+    for n, M in new.items():
+        p = sk.names[sk.parents[i[n]]]; Pm = new.get(p, R[sk.parents[i[n]]]); old = clip.tracks.setdefault(i[n], {})
+        old['r'] = th._quats(th._tr(Pm) @ M, np.asarray(old['r'][0] if 'r' in old else sk.rest_q[i[n]]))
+    clip.tracks.pop(i[grip.PROP], None)                                                                # the hold comes from grip.seat
+    b2, _ = _outside(th._tr(K) @ U, rest['r_shoulder'], lim['r_shoulder']); hot = fast > .6 * fast.max()
+    return {'blade_tilted_deg': [round(float(np.median(tilt)), 1), round(float(tilt.max()), 1), round(float(clip.times[int(tilt.argmax())]), 2)], 'shoulder_past_limit_max_deg': round(float(th._over(b2, SPARE).max()), 1),
+            'hand_misses_its_place_max_m': round(float(np.linalg.norm(rh - rh2, axis=1).max()), 3),
+            'edge_off_the_cut_deg': round(float(np.degrees(np.arccos(np.clip((z * cut).sum(-1)[hot], -1, 1))).mean()), 1)}

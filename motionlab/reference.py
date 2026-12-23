@@ -54,6 +54,12 @@ RIGS = {
                'r_thigh': ['UpperLeg_R'], 'r_knee': ['LowerLeg_R'], 'r_foot': ['Foot_R'], 'r_toe': ['Toes_R'],
                'l_clavicle': ['Shoulder_L'], 'l_shoulder': ['UpperArm_L'], 'l_elbow': ['LowerArm_L'], 'l_hand': ['Hand_L'],
                'r_clavicle': ['Shoulder_R'], 'r_shoulder': ['UpperArm_R'], 'r_elbow': ['LowerArm_R'], 'r_hand': ['Hand_R']},
+    # Unreal-style names (the CC0 Universal Animation Library, Unreal's mannequin)
+    'unreal': {'hips': ['pelvis'], 'spine': ['spine_01'], 'chest': ['spine_03', 'spine_02'], 'neck': ['neck_01'], 'head': ['head'],
+               'l_thigh': ['thigh_l'], 'l_knee': ['calf_l'], 'l_foot': ['foot_l'], 'l_toe': ['ball_l'],
+               'r_thigh': ['thigh_r'], 'r_knee': ['calf_r'], 'r_foot': ['foot_r'], 'r_toe': ['ball_r'],
+               'l_clavicle': ['clavicle_l'], 'l_shoulder': ['upperarm_l'], 'l_elbow': ['lowerarm_l'], 'l_hand': ['hand_l'],
+               'r_clavicle': ['clavicle_r'], 'r_shoulder': ['upperarm_r'], 'r_elbow': ['lowerarm_r'], 'r_hand': ['hand_r']},
 }
 
 

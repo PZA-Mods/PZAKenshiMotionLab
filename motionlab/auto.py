@@ -331,6 +331,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     }
 
     # Stage 1: Ingest & synthesize/retarget
+    held = None
     if src_path.lower().endswith(".move.json") or src_path.lower().endswith(".json"):
         spec = passes.mirror_spec(src_path) if mirror else src_path
         clip, tel = passes.synthesize(drv, spec, fps=fps, name=clip_name)
@@ -340,6 +341,9 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
             "hit_frames_s": tel["hit_frames_s"],
             "pelvis_jerk": round(tel["passes"]["pass4"]["pelvis_jerk"], 1),
         }
+        if any(b["grip"] != "none" for b in passes.load_spec(spec)["beats"]) and not any("left_hand_weapon" in w for w in tel["warnings"]):
+            from . import weapon_arm
+            held = weapon_arm.held(clip, m.skeleton)
     else:
         ref_glb, mode = _ingest_to_ref_glb(src_path, out_dir, clip_name,
                                            moving_cam=moving_cam, strict_conf=strict_conf)
@@ -367,6 +371,8 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
 
     # Stage 6: Multi-pass log-space limb smoothing
     amor.smooth_clip_limbs(clip, m.skeleton, passes=2, sigma=1.0)
+    if held:      # a sheet: the right arm chosen again for the weapon where the sheet has it, inside its joint limits
+        report["weapon_arm"] = weapon_arm.settle(clip, m.skeleton, target=held)
 
     roles_ = reference.roles(m.skeleton)
     # Stage 7: Layer 2 Recursive Anatomy Critic & Wrist/Elbow Repair
@@ -403,7 +409,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     if effective_grip or (blend_idle and float(blend_idle) > 0.0) or loop:
         from . import polish
         if effective_grip:
-            report["grip"] = polish.apply_hand_grip(clip, m.skeleton, grip=effective_grip, hands=two_hands,
+            report["grip"] = polish.apply_hand_grip(clip, m.skeleton, grip=effective_grip, hands=two_hands, wrists=not held,
                                                     handle=handle or ("pole" if "polearm" in str(weapon).lower() else "sword"))
         if loop:
             report["loop"] = polish.close_loop(clip, m.skeleton)
