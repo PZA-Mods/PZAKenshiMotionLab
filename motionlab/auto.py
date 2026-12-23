@@ -298,6 +298,9 @@ def _orient_and_ground_clip(clip, sk, auto_front=False, per_frame_ground=True, l
     }
 
 
+LOOSE = 40.0      # degrees a handle may turn in the fist when a clip carries its own weapon
+
+
 def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleton=None,
              kenshi_dir=None, fps=30, amor_window=None, clearance_m=0.035,
              moving_cam=False, strict_conf=False, mirror=False, make_gif=True,
@@ -399,7 +402,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
         anat = dict(anat, after=after, passed=after["passed"])
     if own:      # a clip that carries its own weapon: the right arm holds ours just as it holds that one. After the repair, which would
         held, edge_to, pole_to = own      # turn a high swing's shoulder back into its limits and take the blade along (95 degrees, measured)
-        report["weapon_arm"] = weapon_arm.settle(clip, m.skeleton, target=held, edge_to=None if slid else edge_to, pole_to=pole_to)
+        report["weapon_arm"] = weapon_arm.settle(clip, m.skeleton, target=held, edge_to=None if slid else edge_to, pole_to=pole_to, loose=LOOSE)
     report["anatomy"] = {
         "passed": anat["passed"],
         "passes_run": anat["passes_run"],

@@ -78,10 +78,11 @@ def from_source(clip, sk, cur, blade=1, edge=0):
     return (W, ha + np.asarray(cur['r_prop_off']) * arm), z, np.asarray(cur['r_elbow'])
 
 
-def settle(clip, sk, edge=5.0, target=None, edge_to=None, pole_to=None):
+def settle(clip, sk, edge=5.0, target=None, edge_to=None, pole_to=None, loose=0.0):
     """Choose the right arm of a weapon clip, in place. edge: how much the cutting edge matters; target: held() of the clip as the
     sheet made it, when other passes have moved the arm since. edge_to, pole_to: where the edge and the elbow point in a clip that
-    knows both (from_source); without them they are chosen. Returns numbers, or None for a body without these bones."""
+    knows both (from_source); without them they are chosen. loose: how far (degrees) the handle may turn in the fist where the wrist
+    alone cannot point the blade, as in a thrust at full reach (the weapon bone then has a track of its own). Returns numbers, or None for a body without these bones."""
     if any(n not in sk.names for n in th.NAMES) or len(clip.times) < 4: return None
     R, P = th.world(clip, sk); i = {n: sk.names.index(n) for n in th.NAMES}; T = len(clip.times); dt = float(np.median(np.diff(clip.times)))
     W, w = target or (R[i[grip.PROP]], P[i[grip.PROP]]); d = W[:, :, 1]; sh = P[i['Bip01 R UpperArm']]; K = R[i['Bip01 R Clavicle']]; C = R[i['Bip01 Spine2']]
@@ -118,6 +119,12 @@ def settle(clip, sk, edge=5.0, target=None, edge_to=None, pole_to=None):
         p = sk.names[sk.parents[i[n]]]; Pm = new.get(p, R[sk.parents[i[n]]]); old = clip.tracks.setdefault(i[n], {})
         old['r'] = th._quats(th._tr(Pm) @ M, np.asarray(old['r'][0] if 'r' in old else sk.rest_q[i[n]]))
     clip.tracks.pop(i[grip.PROP], None)                                                                # the hold comes from grip.seat
+    clip.loose_hold = bool(loose) and tilt.max() > 3
+    if clip.loose_hold:                                                                                # Wn turned towards d about the palm
+        y = Wn[:, :, 1]; ax = np.cross(y, d); ax = ax / np.maximum(np.linalg.norm(ax, axis=1, keepdims=True), 1e-9)
+        a = _smooth(np.radians(np.minimum(tilt, loose)), 1); Wn = th.rot(ax * a[:, None]) @ Wn; z = Wn[:, :, 2]
+        clip.tracks[i[grip.PROP]] = dict(r=th._quats(th._tr(H) @ Wn, np.asarray(sk.rest_q[i[grip.PROP]])), t=np.tile(ht, (T, 1)))
+        tilt = np.degrees(np.arccos(np.clip((Wn[:, :, 1] * d).sum(-1), -1, 1)))
     b2, _ = _outside(th._tr(K) @ U, rest['r_shoulder'], lim['r_shoulder']); hot = fast > .6 * fast.max()
     return {'blade_tilted_deg': [round(float(np.median(tilt)), 1), round(float(tilt.max()), 1), round(float(clip.times[int(tilt.argmax())]), 2)], 'shoulder_past_limit_max_deg': round(float(th._over(b2, SPARE).max()), 1),
             'hand_misses_its_place_max_m': round(float(np.linalg.norm(rh - rh2, axis=1).max()), 3),

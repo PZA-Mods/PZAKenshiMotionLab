@@ -220,7 +220,7 @@ def always(clip, sk, handle='sword'):
     for n, M in new.items():
         p = sk.names[sk.parents[i[n]]]; P = new.get(p, R[sk.parents[i[n]]]); old = clip.tracks.setdefault(i[n], {}); like = old['r'][0] if 'r' in old else sk.rest_q[i[n]]
         old['r'] = _quats(_tr(P) @ M, np.asarray(like))
-    clip.tracks.pop(i[grip.PROP], None)                                    # the hold itself comes from grip.seat
+    if not getattr(clip, 'loose_hold', False): clip.tracks.pop(i[grip.PROP], None)                                    # the hold itself comes from grip.seat
     R2, P2 = world(clip, sk); L, W = i['Bip01 L Hand'], i[grip.PROP]; palm = P2[L] + _ap(R2[L], PALM)
     gap = np.linalg.norm(palm - P2[W] - R2[W][:, :, 1] * x[:, ALONG, None], axis=1); tip = lambda R, P: P[W] + R[W][:, :, 1]
     deg = lambda s: float(np.degrees(np.linalg.norm(x[:, s], axis=1).max())); move = np.linalg.norm(tip(R2, P2) - tip(b.R, b.P), axis=1)

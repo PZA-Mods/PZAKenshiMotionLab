@@ -21,6 +21,12 @@ ok(np.linalg.norm(np.diff(wa.held(c, sk)[1], 2, axis=0), axis=1).max() < .04, 't
 ok(all(np.array_equal(c.tracks[i][k], bad.tracks[i][k]) for i, n in enumerate(sk.names) if i in bad.tracks and not any(w in n for w in ('R UpperArm', 'R Forearm', 'R Hand', grip.PROP)) for k in 'rt'), 'only the right arm moved')
 a, b = copy.deepcopy(c), copy.deepcopy(c); polish.apply_hand_grip(a, sk, grip='2h', hands='source', wrists=False); polish.apply_hand_grip(b, sk, grip='2h', hands='source')
 ok(np.abs(off(a) - off(c)).max() < 1 and np.abs(off(b) - off(c)).max() > 1, 'the grip step leaves chosen wrists alone, and still eases the others')
+# a thrust at full reach: the wrist alone cannot point the blade along the arm, a handle that turns in the fist can
+R, P = th.world(src, sk); fore = P[hand] - P[sk.names.index('Bip01 R Forearm')]; fore /= np.linalg.norm(fore, axis=1, keepdims=True); up = np.cross(np.cross(fore, [0, 1.0, 0]), fore); up /= np.linalg.norm(up, axis=1, keepdims=True)
+aim = (np.stack([np.cross(fore, up), fore, up], -1), want[1]); far = lambda c: np.degrees(np.arccos(np.clip((wa.held(c, sk)[0][:, :, 1] * fore).sum(1), -1, 1))); a, b = copy.deepcopy(src), copy.deepcopy(src)
+wa.settle(a, sk, target=aim); wa.settle(b, sk, target=aim, loose=40.0); ok(far(a).max() > 25 and far(b).max() < far(a).max() - 15, f'a loose fist points the blade ({far(a).max():.0f} -> {far(b).max():.0f} deg off)')
+ok(b.loose_hold and grip.PROP in [sk.names[k] for k in b.tracks] and not a.loose_hold, 'the turn in the fist has a track of its own, and only when asked for')
+gone = far(b); polish.apply_hand_grip(b, sk, grip='2h', hands='source', wrists=False); ok(np.abs(far(b) - gone).max() < 1, 'the grip step leaves it alone')
 import motionlab.reference as rf
 nm = ['root', 'pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'head'] + [f'{x}_{s}' for s in 'lr' for x in ('clavicle', 'upperarm', 'lowerarm', 'hand', 'thigh', 'calf', 'foot', 'ball')]
 t = rf.RIGS['unreal']; ok(all(v in nm for v in t.values() if isinstance(v, str)), 'the Unreal-style rig table names real bones')

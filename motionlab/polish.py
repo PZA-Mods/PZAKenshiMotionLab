@@ -414,7 +414,7 @@ def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0
         q_p2_rest = mx.norm(np.asarray(sk.rest_q[prop2_idx], dtype=np.float64))
         p2_qs = np.asarray(clip.tracks[prop2_idx]["r"], dtype=np.float64)
         prop2_max_dev_before = max(_quat_angle_deg(p2_qs[k], q_p2_rest) for k in range(len(p2_qs)))
-        if prop2_max_dev_before > 5.0:
+        if prop2_max_dev_before > (45.0 if getattr(clip, "loose_hold", False) else 5.0):      # loose: weapon_arm.settle turned the handle in the fist
             clip.tracks[prop2_idx]["r"] = np.tile(q_p2_rest, (len(p2_qs), 1))
             prop2_clamped = True
 
@@ -422,7 +422,7 @@ def apply_hand_grip(clip, sk, grip="relaxed", hilt_offset_m=-0.18, lock_weight=0
         "grip": grip,
         "wrists_adjusted": wrists_adjusted,
         "prop2_max_dev_before_deg": round(float(prop2_max_dev_before), 2),
-        "prop2_palm_locked": True,
+        "prop2_palm_locked": not getattr(clip, "loose_hold", False),
         "prop2_clamped": prop2_clamped,
     }
 
