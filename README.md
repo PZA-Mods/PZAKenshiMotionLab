@@ -350,6 +350,16 @@ channels out), `--json <file>`, `--report-only` (exit 0 even on a fail). The tab
 `python tools/build_likeness_prior.py` (it reads the game's own skeleton files and stores statistics only).
 Test: `python tests/test_likeness.py`, `python tests/fuzz/fuzz_likeness.py` (a made-up body, no game files).
 
+### Knees and elbows stay hinges (`motionlab/hinge.py`)
+The last step of `motionlab auto` puts every knee and elbow back on its one axis. Hip, knee and ankle stay where they
+are: the thigh is rolled about its own length until the kneecap faces the way the leg bends, the shin becomes a pure
+bend, and the foot keeps the facing it had (the same for upper arm, forearm and hand, so a held weapon does not move).
+Where a limb is nearly straight the roll is carried across from the bent frames on either side; the end joint can move
+a few centimetres there, and the report's `hinges` part says how far. The twist that the thigh used to hide now shows
+at the ankle, so the joint-limit count for feet can go up: look at the feet of a move whose report says so.
+`--no-hinges` turns the step off. For a clip that is already baked: `python -m motionlab refine <clip.glb> --hinges -o <out.glb>`.
+Test: `python tests/test_hinge.py` (a made-up leg, no game files).
+
 ## Known gaps (beta)
 
 - **Not tried in Kenshi yet.** The clips are checked in Blender and by our own tests; the trip through Kenshi IO into

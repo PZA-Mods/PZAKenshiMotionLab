@@ -204,6 +204,9 @@ def cmd_refine(a):
     if a.anatomy_repair:
         from . import anatomy_critic
         report['anatomy'] = anatomy_critic.repair_clip_recursive(clip, m.skeleton)
+    if a.hinges:
+        from . import hinge
+        report['hinges'] = hinge.repair_clip(clip, m.skeleton)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     sz = gltf.write_glb(a.out, m, [clip])
     rp = a.report or os.path.splitext(a.out)[0] + '.refine.json'
@@ -333,7 +336,7 @@ def cmd_auto(a):
         moving_cam=a.moving_cam, strict_conf=a.strict_conf, mirror=a.mirror,
         make_gif=not a.no_gif, skip_footskate=a.no_footskate, skip_masked_spans=a.no_masked_spans,
         weapon=a.weapon, blend_idle=a.blend_idle, idle_pose=a.idle_pose, loop=a.loop, grip=a.grip,
-        lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle, likeness=a.likeness,
+        lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle, likeness=a.likeness, hinges=not a.no_hinges,
     )
 
 
@@ -460,6 +463,8 @@ def main(argv=None):
                     help='apply Kovar et al. (2002) 5-phase analytical footskate cleanup')
     rf.add_argument('--anatomy-repair', action='store_true', dest='anatomy_repair',
                     help='run Layer 2 recursive anatomy critic & wrist/elbow repair')
+    rf.add_argument('--hinges', action='store_true',
+                    help='put knees and elbows back on their one axis (runs last; hands, feet and weapon stay where they are)')
     rf.add_argument('--report', help='report JSON path'); rf.add_argument('--gif')
 
     rt = sub.add_parser('retarget', help='ReActor physics-aware bilevel retargeting from a reference .glb to a target race/creature')
@@ -508,6 +513,8 @@ def main(argv=None):
     au.add_argument('--lock-stance-legs', action='store_true', dest='lock_stance_legs',
                     help='stabilize lower-body leg joints to a planted standing stance (for upper-body idles)')
 
+    au.add_argument('--no-hinges', action='store_true', dest='no_hinges',
+                    help='leave knees and elbows as the solve left them (default: put them back on their one axis)')
     au.add_argument('--likeness', choices=('report', 'strict', 'off'), default='report',
                     help='score the written .skeleton against Kenshi\'s own clips: report (default), strict (stop when a knee or elbow leaves its hinge), off')
 

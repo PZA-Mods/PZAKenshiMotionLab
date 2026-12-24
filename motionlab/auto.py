@@ -307,11 +307,12 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
              skip_footskate=False, skip_masked_spans=False, weapon=None,
              blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None,
              lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None, lead_edge=False,
-             likeness="report"):
+             likeness="report", hinges=True):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline.
 
     likeness: "report" (default) scores the written .skeleton against Kenshi's own clips and puts the result in the
-    report; "strict" also raises LikenessFailed when a knee or elbow leaves its hinge; "off" skips it."""
+    report; "strict" also raises LikenessFailed when a knee or elbow leaves its hinge; "off" skips it.
+    hinges: put knees and elbows back on their one axis as the last step (hinge.py); hands, feet and weapon stay."""
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(src_path))[0]
     clip_name = name or stem
@@ -448,6 +449,10 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     if pace is not None:      # an attack for the game: its own clock (pace.retime takes the same words)
         from . import pace as pc
         report["pace"] = pc.retime(clip, m.skeleton, **pace)
+
+    if hinges:      # last of all: no later step may turn a thigh, shin, upper arm or forearm
+        from . import hinge
+        report["hinges"] = hinge.repair_clip(clip, m.skeleton)
 
     # Overall PASS/FAIL gate
     report["frames"] = len(clip.times)

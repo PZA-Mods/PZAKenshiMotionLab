@@ -333,6 +333,11 @@ def fit(measured, pca_keep=PCA_KEEP, source=None):
             row = _row(x, k)
             if row['q'][-1] <= row['dead']: table[k] = row      # only a true hinge has an axis to leave
         prior['hinges'] = sorted(k.split('/')[1] for k in table if k.endswith('/off_axis'))
+        # how far each hinge bends about its axis, signed (degrees): the repair in hinge.py picks the bend's side by it
+        prior['bend'] = {}
+        for role in prior['hinges']:
+            j = roles.index(role); b = np.degrees(X[:, 4 * j:4 * j + 3] @ np.array(axes[role]))
+            prior['bend'][role] = [round(float(v), 2) for v in np.percentile(b, [PCTS[0], PCTS[-1]])]
     if X.shape[1] and len(X) > 10 * X.shape[1]:
         mean = X.mean(0); sd = X.std(0)
         used = [int(i) for i in np.nonzero(sd >= SD_FLOOR / 5)[0]]      # a hinge's two dead directions are judged by
@@ -421,6 +426,10 @@ def _check(p):
     ax = p.get('axes', {})
     if not isinstance(ax, dict): raise LikenessError('likeness table: bad axes')
     for v in ax.values(): _nums(v, (3,), -1.001, 1.001)
+    bend = p.get('bend', {})
+    if not isinstance(bend, dict): raise LikenessError('likeness table: bad bend ranges')
+    for k, v in bend.items():
+        if k not in ax or np.diff(_nums(v, (2,), -360, 360))[0] < 0: raise LikenessError('likeness table: bad bend range')
     pp = p.get('pose')
     if pp is not None:
         try:
