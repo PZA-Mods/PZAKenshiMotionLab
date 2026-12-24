@@ -24,6 +24,17 @@ def _frame(x, y):
     return np.stack([x, y, z], axis=1)
 
 
+def _foot_frame(side, toe):
+    """A foot's frame: Y runs from ankle to toe EXACTLY, X is the pelvis's sideways axis made square to it.
+    (The other way round, with the pelvis axis kept and the toe line squared to it, drops the foot's turn: every
+    foot then points straight ahead of the pelvis while the knee still points where the source's knee did.)
+    When the toe line runs along the pelvis's sideways axis the frame leans on the up axis instead."""
+    y = mx.norm(np.asarray(toe, float)); x = np.asarray(side, float) - y * float(np.dot(side, y))
+    if np.linalg.norm(x) < 0.2: x = np.cross(y, UP) if abs(float(np.dot(y, UP))) < 0.9 else np.cross(y, np.array([0.0, 0.0, 1.0]))
+    x = mx.norm(x)
+    return np.stack([x, y, np.cross(x, y)], axis=1)
+
+
 def _q(Rm):
     return mx.norm(mx.m3_to_q(Rm))
 
@@ -86,7 +97,7 @@ def extract(path, fps=30):
         pel = Rw(W, 'hips') @ hips_rest.T @ pel_rest if own_turn else _frame(g['l_thigh'] - g['r_thigh'], g['spine'] - g['hips'])
         chest = _frame(g['l_shoulder'] - g['r_shoulder'], g['neck'] - g['chest'])
         head = Rw(W, 'head')
-        feet = {s: _frame(pel[:, 0], g[s + '_toe'] - g[s + '_foot']) for s in 'lr'}
+        feet = {s: _foot_frame(pel[:, 0], g[s + '_toe'] - g[s + '_foot']) for s in 'lr'}
         arms = {}
         for s in 'lr':
             arms[s] = {

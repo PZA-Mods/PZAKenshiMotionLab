@@ -61,6 +61,13 @@ ok(moved < 0.02 and step < 8, 'the ankle moves under 2 cm there (%.3f m) and the
 c = spoil(clean(bend=np.zeros(n)), np.full(n, 25.0)); rep = hinge.repair_clip(c, sk, hinges=HINGES, roles=ROLES)['l_knee']; off1, _ = hinge.off_axis(c, sk, 2, H)
 ok(off1.max() < 0.01 and np.all(np.isfinite(c.tracks[1]['r'])), 'a leg that never bends still ends on its hinge, with real numbers')
 ok(hinge.repair_clip(clean(), sk, hinges=HINGES, roles={'l_thigh': 1}) == {} and 'skipped' in hinge.repair_clip(clean(), sk, hinges={}, roles=ROLES), 'a rig without the limb is left alone; no axes means skipped, said so')
+# 7. the foot's frame, as read from a reference clip, keeps where the toes point (it used to drop the sideways part)
+from motionlab import curves
+side = np.array([1.0, 0, 0]); head = lambda v: np.degrees(np.arctan2(v[0], v[2]))
+for turn_deg in (0, 30, 60, -45):
+    a = np.radians(turn_deg); toe = np.array([np.sin(a), -0.3, np.cos(a)]); F = curves._foot_frame(side, toe)
+    ok(abs(head(F[:, 1]) - turn_deg) < 1e-6 and abs(np.linalg.det(F) - 1) < 1e-9 and abs(F[:, 1] @ toe / np.linalg.norm(toe) - 1) < 1e-9, 'a foot turned %d degrees keeps its turn and its pitch' % turn_deg)
+F = curves._foot_frame(side, np.array([1.0, 0, 0])); ok(np.all(np.isfinite(F)) and abs(np.linalg.det(F) - 1) < 1e-9, 'toes straight along the pelvis side axis still give a real frame')
 # 6. with the table that ships: Kenshi's four hinges and the side each bends to
 hk = hinge.hinges_from_table()
 if hk: ok(sorted(hk) == ['l_elbow', 'l_knee', 'r_elbow', 'r_knee'] and all(abs(np.linalg.norm(v[0]) - 1) < 1e-3 and v[1] < v[2] for v in hk.values()), "the shipped table gives Kenshi's four hinges")

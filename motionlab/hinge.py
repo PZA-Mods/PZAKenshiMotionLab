@@ -15,6 +15,12 @@ they are and
 Of the two rolls that fit, the one that bends the way Kenshi bends that joint is taken. Where the limb is nearly
 straight the plane is not defined: there the roll is carried across from the bent frames on either side.
 
+Knee over toes (`knees='toes'`). The steps above keep the knee where the solve put it, so a knee that points one
+way over a foot that points another leaves its twist in the ankle. A real shin turns little against the thigh, so
+this first swings the knee sideways about the line from hip to ankle until it points where the toes point, give or
+take `KNEE_FREE` degrees. Hip, ankle and the foot's facing do not move: only the knee does, by a few centimetres.
+It lets go where the direction means nothing: a straight leg, toes in line with the leg, a knee facing backwards.
+
 The hinge axes and the side each joint bends to come from the likeness table (measured from Kenshi's clips), or
 from `hinges=` for another rig.
 """
@@ -22,6 +28,7 @@ import numpy as np
 
 LIMBS = (('l_thigh', 'l_knee', 'l_foot'), ('r_thigh', 'r_knee', 'r_foot'),
          ('l_shoulder', 'l_elbow', 'l_hand'), ('r_shoulder', 'r_elbow', 'r_hand'))
+KNEE_FREE = 20.0                # degrees the knee may point away from the toes before it is swung back
 BENT, STRAIGHT = 0.25, 0.08     # sine of the bend: above BENT the roll is exact, under STRAIGHT it is all carried across
 
 
@@ -90,14 +97,58 @@ def off_axis(clip, sk, bone, axis):
     return np.degrees(np.linalg.norm(v - np.outer(v @ axis, axis), axis=1)), np.degrees(v @ axis)
 
 
-def repair_clip(clip, sk, hinges=None, roles=None):
+def _smooth(x, a, b):
+    s = np.clip((x - a) / (b - a), 0, 1); return s * s * (3 - 2 * s)
+
+
+def knees_over_toes(clip, sk, roles=None, free_deg=KNEE_FREE):
+    """Swing each knee about its hip-ankle line until it points within `free_deg` of where the toes point.
+    Hip, ankle and the foot's facing stay; returns per knee how far it swung and moved."""
+    from . import reference
+    roles = roles or reference.roles(sk); n = len(clip.times); out = {}
+    for side in 'lr':
+        need = [side + '_thigh', side + '_knee', side + '_foot', side + '_toe']
+        if any(r not in roles for r in need): continue
+        A, B, C, D = (roles[r] for r in need)
+        if sk.parents[B] != A or sk.parents[C] != B: continue
+        pA, pB, pC, pD = (_world_p(clip, sk, b) for b in (A, B, C, D))
+        leg = pC - pA; L = np.linalg.norm(leg, axis=1, keepdims=True); ax = leg / np.maximum(L, 1e-9)
+        perp = lambda v: v - np.sum(v * ax, 1, keepdims=True) * ax
+        k = perp(pB - pA); kr = np.linalg.norm(k, axis=1); toe = pD - pC; toe /= np.maximum(np.linalg.norm(toe, axis=1, keepdims=True), 1e-9)
+        t = perp(toe); tr = np.linalg.norm(t, axis=1)
+        e = k / np.maximum(kr, 1e-9)[:, None]; p = t / np.maximum(tr, 1e-9)[:, None]
+        diff = np.arctan2(np.sum(np.cross(e, p) * ax, 1), np.sum(e * p, 1))      # from the knee's side to the toes' side
+        free = np.radians(free_deg); swing = diff - np.clip(diff, -free, free)
+        reach = float(np.linalg.norm(sk.rest_t[B]) + np.linalg.norm(sk.rest_t[C]))
+        w = (_smooth(kr / max(reach, 1e-9), 0.03, 0.10)             # a straight leg has no side to point to
+             * _smooth(tr, 0.25, 0.55)                               # toes in line with the leg say nothing
+             * (1 - _smooth(np.abs(diff), np.radians(100), np.radians(140))))      # a knee facing backwards: not ours to judge
+        swing = swing * w
+        QA = _world_q(clip, sk, A); QC = _world_q(clip, sk, C); qA = _track(clip, sk, A); qB = _track(clip, sk, B)
+        S = np.concatenate([ax * np.sin(swing / 2)[:, None], np.cos(swing / 2)[:, None]], 1)      # about the hip-ankle line, in the world
+        qA2 = _unit(_mul(qA, _mul(_conj(QA), _mul(S, QA)))); QB2 = _mul(_mul(S, QA), qB)
+        clip.tracks.setdefault(A, {})['r'] = qA2; clip.tracks.setdefault(C, {})['r'] = _unit(_mul(_conj(QB2), QC))
+        pB2 = _world_p(clip, sk, B); pC2 = _world_p(clip, sk, C)
+        out[side + '_knee'] = {'swing_max_deg': round(float(np.degrees(np.abs(swing).max())), 1),
+                               'swing_median_deg': round(float(np.degrees(np.median(np.abs(swing)))), 1),
+                               'frames_swung': int((np.abs(swing) > np.radians(1)).sum()), 'frames': n,
+                               'knee_moved_max_m': round(float(np.linalg.norm(pB2 - pB, axis=1).max()), 4),
+                               'ankle_moved_max_m': round(float(np.linalg.norm(pC2 - pC, axis=1).max()), 5)}
+    return out
+
+
+def repair_clip(clip, sk, hinges=None, roles=None, knees='keep'):
     """Put every knee and elbow of `clip` back on its hinge, in place. Returns a report per limb:
     worst degrees off the hinge before and after, the widest roll given to the upper bone, how far the end joint
-    moved (it moves only where a nearly straight limb had its roll carried across), frames carried."""
+    moved (it moves only where a nearly straight limb had its roll carried across), frames carried.
+    knees='toes' first swings each knee to point where its toes point (`knees_over_toes`); its report is under
+    'knees_over_toes'."""
     from . import reference
     hinges = hinges_from_table() if hinges is None else hinges
     if not hinges: return {'skipped': 'no hinge axes (no likeness table)'}
     roles = roles or reference.roles(sk); n = len(clip.times); out = {}
+    if knees == 'toes': out['knees_over_toes'] = knees_over_toes(clip, sk, roles)
+    elif knees != 'keep': raise ValueError("knees must be 'keep' or 'toes'")
     for ra, rb, rc in LIMBS:
         if rb not in hinges or any(r not in roles for r in (ra, rb, rc)): continue
         A, B, C = roles[ra], roles[rb], roles[rc]
