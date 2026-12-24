@@ -333,7 +333,7 @@ def cmd_auto(a):
     auto.run_auto(
         a.input, a.out, name=a.name, race=a.race, mesh=a.mesh, skeleton=a.skeleton,
         kenshi_dir=a.kenshi_dir, fps=a.fps, amor_window=a.amor, clearance_m=a.clearance_m,
-        moving_cam=a.moving_cam, strict_conf=a.strict_conf, mirror=a.mirror,
+        moving_cam=a.moving_cam, strict_conf=a.strict_conf, capture=a.capture, mirror=a.mirror,
         make_gif=not a.no_gif, skip_footskate=a.no_footskate, skip_masked_spans=a.no_masked_spans,
         weapon=a.weapon, blend_idle=a.blend_idle, idle_pose=a.idle_pose, loop=a.loop, grip=a.grip,
         lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle, likeness=a.likeness, hinges=not a.no_hinges,
@@ -492,6 +492,8 @@ def main(argv=None):
     au.add_argument('--amor', metavar='START:END', help='optional AMOR airborne window START:END seconds (or "auto")')
     au.add_argument('--clearance-m', type=float, default=0.035, dest='clearance_m')
     au.add_argument('--moving-cam', action='store_true', dest='moving_cam')
+    au.add_argument('--capture', choices=['gvhmr', 'gemx'], default=None,
+                    help='video capture tool for .mp4/.mov input (default: $MOTIONLAB_CAPTURE or gvhmr)')
     au.add_argument('--strict-conf', action='store_true', dest='strict_conf')
     au.add_argument('--mirror', action='store_true')
     au.add_argument('--no-gif', action='store_true', dest='no_gif')

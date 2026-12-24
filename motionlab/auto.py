@@ -114,12 +114,41 @@ def _repo_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _ingest_to_ref_glb(src_path, out_dir, name, moving_cam=False, strict_conf=False):
-    """Convert .mp4/.mov (via local GVHMR bridge) or .hkx (via local hkx_to_glb) to a skeleton-only .glb."""
+def _ingest_video_gemx(src_path, out_dir, name, moving_cam=False):
+    """Video -> skeleton-only .glb through the local GEM-X bridge (out/gemx_bridge/gemx_to_ref.py, run by GEM-X's own Python).
+    GEM-X is NVIDIA's capture model on the SOMA body: no SMPL body model is involved."""
+    bridge = os.path.join(_repo_root(), "out", "gemx_bridge", "gemx_to_ref.py")
+    py = os.environ.get("MOTIONLAB_GEMX_PY")
+    if not py and os.path.exists(bridge):
+        with open(bridge, "r", encoding="utf-8") as bf:
+            for line in bf:
+                if line.startswith("GEMX_ROOT ="):
+                    py = os.path.join(line.split("=", 1)[1].strip().strip('r"\''), ".venv", "Scripts", "python.exe")
+                    break
+    if not os.path.exists(bridge) or not py or not os.path.exists(py):
+        raise FileNotFoundError("Local GEM-X bridge not configured (set MOTIONLAB_GEMX_PY or install out/gemx_bridge/gemx_to_ref.py)")
+    cap_dir = os.path.join(os.path.abspath(out_dir), name + "_gemx")
+    ref_glb = os.path.join(os.path.abspath(out_dir), f"{name}_ref.glb")
+    for args in (["capture", os.path.abspath(src_path), cap_dir] + (["--moving"] if moving_cam else []),
+                 ["convert", os.path.join(cap_dir, "motion.pt"), ref_glb]):
+        r = subprocess.run([py, "-I", bridge] + args)
+        if r.returncode != 0:
+            raise RuntimeError(f"GEM-X video ingest failed at '{args[0]}' (exit {r.returncode})")
+    return ref_glb, "video_gemx"
+
+
+def _ingest_to_ref_glb(src_path, out_dir, name, moving_cam=False, strict_conf=False, capture=None):
+    """Convert .mp4/.mov (via a local capture bridge: GVHMR, or GEM-X with capture="gemx" / MOTIONLAB_CAPTURE=gemx)
+    or .hkx (via local hkx_to_glb) to a skeleton-only .glb."""
     ext = os.path.splitext(src_path)[1].lower()
     root = _repo_root()
 
     if ext in (".mp4", ".mov", ".mkv", ".avi"):
+        capture = (capture or os.environ.get("MOTIONLAB_CAPTURE") or "gvhmr").lower()
+        if capture not in ("gvhmr", "gemx"):
+            raise ValueError(f"unknown video capture tool '{capture}' (gvhmr or gemx)")
+        if capture == "gemx":
+            return _ingest_video_gemx(src_path, out_dir, name, moving_cam=moving_cam)
         bridge = os.path.join(root, "out", "gvhmr_bridge", "video_to_kenshi.py")
         gvhmr_py = os.environ.get("MOTIONLAB_GVHMR_PY")
         if not gvhmr_py and os.path.exists(bridge):
@@ -303,7 +332,7 @@ LOOSE = 40.0      # degrees a handle may turn in the fist when a clip carries it
 
 def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleton=None,
              kenshi_dir=None, fps=30, amor_window=None, clearance_m=0.035,
-             moving_cam=False, strict_conf=False, mirror=False, make_gif=True,
+             moving_cam=False, strict_conf=False, capture=None, mirror=False, make_gif=True,
              skip_footskate=False, skip_masked_spans=False, weapon=None,
              blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None,
              lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None, lead_edge=False,
@@ -354,7 +383,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
             held = weapon_arm.held(clip, m.skeleton)
     else:
         ref_glb, mode = _ingest_to_ref_glb(src_path, out_dir, clip_name,
-                                           moving_cam=moving_cam, strict_conf=strict_conf)
+                                           moving_cam=moving_cam, strict_conf=strict_conf, capture=capture)
         report["ingest"] = mode
         cur = curves.extract(ref_glb, fps=fps)
         cd = curves.curve_clip(drv, cur, clip_name)
@@ -418,9 +447,9 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
 
     # Stage 7.5: Auto front-facing (+Z) for GVHMR clips + per-frame FK foot-to-floor grounding
     # so exported Kenshi .skeletons never float above the ground plane and previews face the key light.
-    is_gvhmr = (report.get("ingest") == "video_gvhmr") or os.path.basename(src_path).lower().endswith("_ref.glb")
+    is_gvhmr = (report.get("ingest") in ("video_gvhmr", "video_gemx")) or os.path.basename(src_path).lower().endswith("_ref.glb")
     report["grounding"] = _orient_and_ground_clip(
-        clip, m.skeleton, auto_front="travel" if is_gvhmr and report.get("ingest") != "video_gvhmr" else is_gvhmr,
+        clip, m.skeleton, auto_front="travel" if is_gvhmr and report.get("ingest") not in ("video_gvhmr", "video_gemx") else is_gvhmr,
         per_frame_ground=not bool(amor_window),
         lock_stance_legs=bool(lock_stance_legs),
     )
