@@ -326,6 +326,30 @@ much of the move is held, the widest gap between palm and handle, and how far th
 the clip too: a move that swings with a fully stretched arm loses some reach. Test: `python tests/test_two_hands.py`
 (a made-up body, no game files).
 
+### Does it move like Kenshi (`motionlab likeness`)
+```bash
+python -m motionlab likeness out/my_move/my_move.skeleton
+```
+Scores a clip against a table of numbers measured from Kenshi's own animations and names the frames and joints that fall
+outside. Three groups:
+
+| Group | What it looks at | Verdict |
+|---|---|---|
+| hinge | a knee or elbow that swings about anything but its one axis (Kenshi's never do) | `FAIL` |
+| posture | joint angles, the pose as a whole, the blade against head, spine and forearm, feet against the floor | `LOOK` |
+| motion | speeds and accelerations | a note only |
+
+`FAIL` is a fault of the bake: the thigh or upper arm is rolled, so the kneecap or elbow points the wrong way while the
+limb bends. `LOOK` is a pointer to frames worth looking at, not a judgement: checked against moves judged by eye it marked
+half of those dropped for a bodily fault and one in eight of the kept ones. Never drop a move on it alone. A fast, heavy
+blow scores high on motion and that is fine.
+
+`motionlab auto` runs it on the `.skeleton` it writes and puts the result in the report (`likeness`);
+`--likeness strict` stops on a `FAIL`, `--likeness off` skips it. Options: `--clip <name>`, `--unarmed` (leave the weapon
+channels out), `--json <file>`, `--report-only` (exit 0 even on a fail). The table is rebuilt with
+`python tools/build_likeness_prior.py` (it reads the game's own skeleton files and stores statistics only).
+Test: `python tests/test_likeness.py`, `python tests/fuzz/fuzz_likeness.py` (a made-up body, no game files).
+
 ## Known gaps (beta)
 
 - **Not tried in Kenshi yet.** The clips are checked in Blender and by our own tests; the trip through Kenshi IO into

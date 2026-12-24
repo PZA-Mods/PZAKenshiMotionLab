@@ -333,8 +333,23 @@ def cmd_auto(a):
         moving_cam=a.moving_cam, strict_conf=a.strict_conf, mirror=a.mirror,
         make_gif=not a.no_gif, skip_footskate=a.no_footskate, skip_masked_spans=a.no_masked_spans,
         weapon=a.weapon, blend_idle=a.blend_idle, idle_pose=a.idle_pose, loop=a.loop, grip=a.grip,
-        lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle,
+        lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle, likeness=a.likeness,
     )
+
+
+def cmd_likeness(a):
+    import json
+    from . import likeness as lk
+    try:
+        table = lk.load_prior(a.table)
+        res = lk.score_file(a.file, table, clip=a.clip, armed=not a.unarmed, top=a.top)
+    except lk.LikenessError as e:
+        sys.exit('likeness: %s' % e)
+    reps = {n: lk.report(r, table) for n, r in res.items()}
+    for n, r in reps.items(): print(lk.text(n, r))
+    if a.json:
+        with open(a.json, 'w', encoding='utf-8') as f: json.dump(reps, f, indent=1)
+    if not a.report_only and any(r['verdict'] == 'fail' for r in reps.values()): sys.exit(1)
 
 
 def cmd_hair(a):
@@ -493,6 +508,18 @@ def main(argv=None):
     au.add_argument('--lock-stance-legs', action='store_true', dest='lock_stance_legs',
                     help='stabilize lower-body leg joints to a planted standing stance (for upper-body idles)')
 
+    au.add_argument('--likeness', choices=('report', 'strict', 'off'), default='report',
+                    help='score the written .skeleton against Kenshi\'s own clips: report (default), strict (stop when a knee or elbow leaves its hinge), off')
+
+    lk = sub.add_parser('likeness', help='does a clip move like Kenshi: marks every frame and joint outside the ranges of Kenshi\'s own clips')
+    lk.add_argument('file', help='a .skeleton file that holds its bones (what `auto` writes)')
+    lk.add_argument('--clip', help='one clip by name (default: every clip in the file)')
+    lk.add_argument('--unarmed', action='store_true', help='leave the weapon channels out (an empty hand still carries Prop2)')
+    lk.add_argument('--top', type=int, default=8, help='how many channels to list')
+    lk.add_argument('--json', help='also write the result here')
+    lk.add_argument('--table', help='another likeness table (default: motionlab/data/kenshi_likeness_prior.json)')
+    lk.add_argument('--report-only', action='store_true', dest='report_only', help='exit 0 even when a clip fails')
+
     rf2 = sub.add_parser('refit', help='LoBoFit garment refitting via Local Bone Mapping Blending across Kenshi races')
     rf2.add_argument('garment', help='source garment .mesh or .glb')
     rf2.add_argument('-o', '--out', required=True, help='output refitted .glb')
@@ -525,7 +552,7 @@ def main(argv=None):
     {'rig': cmd_rig, 'export': cmd_export, 'decimate': cmd_decimate, 'sequence': cmd_sequence,
      'view': cmd_view, 'info': cmd_info, 'studio': cmd_studio, 'analyze': cmd_analyze,
      'synthesize': cmd_synthesize, 'refine': cmd_refine, 'retarget': cmd_retarget,
-     'interact': cmd_interact, 'auto': cmd_auto, 'refit': cmd_refit, 'hair': cmd_hair}[a.cmd](a)
+     'interact': cmd_interact, 'auto': cmd_auto, 'likeness': cmd_likeness, 'refit': cmd_refit, 'hair': cmd_hair}[a.cmd](a)
 
 
 if __name__ == '__main__':

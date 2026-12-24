@@ -306,8 +306,12 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
              moving_cam=False, strict_conf=False, mirror=False, make_gif=True,
              skip_footskate=False, skip_masked_spans=False, weapon=None,
              blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None,
-             lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None, lead_edge=False):
-    """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline."""
+             lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None, lead_edge=False,
+             likeness="report"):
+    """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline.
+
+    likeness: "report" (default) scores the written .skeleton against Kenshi's own clips and puts the result in the
+    report; "strict" also raises LikenessFailed when a knee or elbow leaves its hinge; "off" skips it."""
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(src_path))[0]
     clip_name = name or stem
@@ -462,6 +466,16 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
         anims, _ = kenshi_export.build(glb_out, skel_path, prefix="pza_", fps=60.0 if pace is not None else 30.0)
         kenshi_export.write_skeleton(sb, anims, skel_out)
         outputs["skeleton"] = skel_out
+        if likeness != "off":
+            # Does the written file move like Kenshi: hinges that stay hinges, postures and speeds Kenshi's clips reach
+            from . import likeness as lk
+            try:
+                table = lk.load_prior()
+                armed = bool(held or own_weapon or weapon or grip in ("1h", "2h"))
+                res = next(iter(lk.score_file(skel_out, table, armed=armed).values()))
+                report["likeness"] = lk.report(res, table)
+            except lk.LikenessError as e:
+                report["likeness"] = {"verdict": "not checked", "why": [str(e)]}
 
     if make_gif:
         gif_out = os.path.join(out_dir, f"{clip_name}_kenshi.gif")
@@ -499,6 +513,12 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
         json.dump(report, f, indent=2)
     outputs["report"] = rep_out
 
+    lik = report.get("likeness")
+    if lik:
+        print(f"[motionlab auto] likeness {lik['verdict'].upper()}: " + "; ".join(lik["why"] or ["inside Kenshi's ranges"]))
+        if likeness == "strict" and lik["verdict"] == "fail":
+            from . import likeness as lk
+            raise lk.LikenessFailed(f"{clip_name}: " + "; ".join(lik["why"]) + f" (files written, report {rep_out})")
     status = "PASS" if report["passed"] else "WARN"
     print(f"[motionlab auto] {status} {clip_name} ({report['frames']} frames, {report['length_s']}s): "
           f"anatomy viols {report['anatomy']['violations_before']} -> {report['anatomy']['violations_after']}, "
