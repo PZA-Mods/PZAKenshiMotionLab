@@ -499,7 +499,9 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
 
     if lead_edge:      # a cut nobody recorded: the handle rolls in the fist so the edge goes first
         from . import weapon_arm
-        report["edge"] = weapon_arm.lead_edge(clip, m.skeleton)
+        # True: up to 75 degrees (a written move, whose grip is meant). A number: that many degrees at most; 180 for a move
+        # captured from video, where nothing says how the handle sat in the fist.
+        report["edge"] = weapon_arm.lead_edge(clip, m.skeleton) if lead_edge is True else weapon_arm.lead_edge(clip, m.skeleton, most=float(lead_edge))
 
     if pace is not None:      # an attack for the game: its own clock (pace.retime takes the same words)
         from . import pace as pc
