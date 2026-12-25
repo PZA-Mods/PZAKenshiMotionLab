@@ -201,6 +201,13 @@ vk.smpl_pt_to_ref_glb(pt, ref_glb, fps=30.0)
     return src_path, "direct"
 
 
+# how far the skin is from each joint (metres): what a body that is down rests on. FOOT_JOINT_CLEAR: a planted foot's
+# lowest joint above the floor.
+BODY_RADIUS = {"hips": 0.12, "spine": 0.11, "chest": 0.11, "head": 0.10, "l_thigh": 0.10, "r_thigh": 0.10, "l_knee": 0.06,
+               "r_knee": 0.06, "l_shoulder": 0.06, "r_shoulder": 0.06, "l_elbow": 0.04, "r_elbow": 0.04, "l_hand": 0.03, "r_hand": 0.03}
+FOOT_JOINT_CLEAR = 0.02
+
+
 def _orient_and_ground_clip(clip, sk, auto_front=False, per_frame_ground=True, lock_stance_legs=False):
     """Ground a clip's standing foot height to the skeleton's rest-pose floor (eliminating
     GVHMR/camera-space vertical hover offsets in exported Kenshi .skeletons) and optionally
@@ -282,6 +289,7 @@ def _orient_and_ground_clip(clip, sk, auto_front=False, per_frame_ground=True, l
     foot_roles = [r for r in ("l_foot", "r_foot", "l_toe", "r_toe") if r in roles_map]
     y_shift = 0.0
     max_float_after = 0.0
+    body_down_frames = 0
     if foot_roles:
         W_rest = [None] * n_bones
         for bi in range(n_bones):
@@ -290,16 +298,33 @@ def _orient_and_ground_clip(clip, sk, auto_front=False, per_frame_ground=True, l
             W_rest[bi] = M if p < 0 else (W_rest[p] @ M)
         rest_foot_y = min(float(W_rest[roles_map[r]][1, 3]) for r in foot_roles)
 
-        min_ys = np.empty(T, dtype=np.float64)
+        # A body that sits, lies or rolls rests on its hips, back or hands, not on its feet: the height of its lowest
+        # body point (joint height less the flesh round it) is measured too, with the floor at the feet's rest height.
+        body_roles = [(roles_map[r], rad) for r, rad in BODY_RADIUS.items() if r in roles_map]
+        floor_y = rest_foot_y - FOOT_JOINT_CLEAR
+        min_ys = np.empty(T, dtype=np.float64); body_low = np.full(T, np.inf); hips_y = np.zeros(T)
         for fi in range(T):
             W = _fk_frame(fi)
             min_ys[fi] = min(float(W[roles_map[r]][1, 3]) for r in foot_roles)
+            if body_roles: body_low[fi] = min(float(W[bi][1, 3]) - rad for bi, rad in body_roles)
+            if "hips" in roles_map: hips_y[fi] = float(W[roles_map["hips"]][1, 3])
         clip_floor_y = float(np.percentile(min_ys, 5))
         y_shift = clip_floor_y - rest_foot_y
 
         tr0 = np.asarray(clip.tracks[0]["t"], dtype=np.float64).copy()
         if per_frame_ground:
             raw_off = np.where((min_ys - clip_floor_y) < 0.22, min_ys - rest_foot_y, y_shift)
+            if body_roles and "hips" in roles_map:
+                body_off = body_low - floor_y                     # the drop that rests the lowest body point on the floor
+                low_pt = np.minimum(body_low, min_ys - FOOT_JOINT_CLEAR)
+                x = np.clip((0.65 - (hips_y - low_pt)) / 0.20, 0.0, 1.0); down = x * x * (3 - 2 * x)
+                if T >= 9:
+                    k9 = np.hanning(9); k9 /= k9.sum()
+                    down = np.convolve(np.pad(down, 4, mode="edge"), k9, mode="valid")
+                rest_off = np.minimum(body_off, min_ys - rest_foot_y)   # the drop that rests the lowest point of all, feet too
+                raw_off = raw_off + down * (rest_off - raw_off)   # down: that point decides, not a foot in the air
+                raw_off = np.minimum(raw_off, rest_off)           # and nothing is ever pulled under the floor
+                body_down_frames = int((down > 0.5).sum())
             if T >= 5:
                 kern = np.array([0.1, 0.2, 0.4, 0.2, 0.1], dtype=np.float64)
                 pad = np.pad(raw_off, (2, 2), mode="edge")
@@ -323,6 +348,7 @@ def _orient_and_ground_clip(clip, sk, auto_front=False, per_frame_ground=True, l
         "legs_locked": legs_locked,
         "y_shift_removed_m": round(float(y_shift), 4),
         "max_foot_float_after_m": round(float(max_float_after), 4),
+        "body_down_frames": body_down_frames,
         "flipped_front": flipped,
     }
 
