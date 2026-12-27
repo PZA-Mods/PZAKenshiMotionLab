@@ -633,7 +633,7 @@ function parseGLB(buf) {
   const propW = propNodeIdx >= 0 ? Wrest[propNodeIdx] : null;
   let wMin = 1e9, wMax = -1e9;
   for (let i = 0, nvAll = vcol.length / 3; i < nvAll; i++) {
-    if (vcol[i*3+2] - vcol[i*3] > 0.04) {
+    if (vcol[i*3+2] - vcol[i*3] > 0.10) {
       hasWeapon = true;
       if (propW) {
         const dx = pos[i*3] - propW[12], dy = pos[i*3+1] - propW[13], dz = pos[i*3+2] - propW[14];
@@ -755,7 +755,7 @@ void main(){
   vec3 N = normalize(vNrm);
   vec3 V = normalize(uEye - vPos);
   if (dot(N, V) < 0.0) N = -N;
-  float isMetal = step(0.04, vCol.b - vCol.r);
+  float isMetal = step(0.10, vCol.b - vCol.r);
   vec3 albedo = mix(uColor * vCol, vCol, isMetal);
   if (uHasTex == 1 && isMetal < 0.5) albedo = uColor * texture(uTex, vUv).rgb * vCol;
   else if (isMetal < 0.5) {

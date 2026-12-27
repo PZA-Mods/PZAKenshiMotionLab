@@ -86,7 +86,7 @@ class Renderer:
             if self.m.extra_attrs and 'COLOR_0' in self.m.extra_attrs:
                 vc = np.asarray(self.m.extra_attrs['COLOR_0'][:, :3], np.float32)
                 vcol = np.einsum('sk,tkc->tsc', B, vc[T[sel]]).reshape(-1, 3)
-                is_metal = (vcol[:, 2] - vcol[:, 0]) > 0.04
+                is_metal = (vcol[:, 2] - vcol[:, 0]) > 0.10
                 albedo = np.where(is_metal[:, None], vcol, albedo * vcol)
             col = albedo * np.repeat(lam[sel], len(B))[:, None] + np.repeat(rim_add[sel], len(B), axis=0)
             self._splat(img, zbuf, S, np.clip(col, 0.0, 1.0), r=1)

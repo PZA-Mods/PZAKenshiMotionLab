@@ -96,7 +96,7 @@ def attach_weapon_to_model(base_model, weapon_path, socket_name="Bip01 Prop2"):
         body_col = np.asarray(extra["COLOR_0"][:, :3], dtype=np.float32)
     else:
         body_col = np.ones((len(base_model.verts), 3), dtype=np.float32)
-    weap_col = np.tile(np.array([[0.66, 0.72, 0.80]], dtype=np.float32), (len(wv), 1))
+    weap_col = np.tile(np.array([[0.74, 0.80, 0.90]], dtype=np.float32), (len(wv), 1))
     extra["COLOR_0"] = np.vstack([body_col, weap_col])
     m.extra_attrs = extra
 
