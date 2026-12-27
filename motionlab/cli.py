@@ -367,7 +367,7 @@ def cmd_auto(a):
         weapon=a.weapon, blend_idle=a.blend_idle, idle_pose=a.idle_pose, loop=a.loop, grip=a.grip,
         lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle,
         own_weapon=own_w, pace=pace_cfg, lead_edge=le, likeness=a.likeness, hinges=not a.no_hinges,
-        apply_balance=a.balance, trim=a.trim, cloud_mode=a.cloud,
+        apply_balance=a.balance, hip_footwork=a.hip_footwork, trim=a.trim, cloud_mode=a.cloud,
     )
     if a.races:
         auto.run_auto_batch(a.input, a.out, races=a.races, **kw)
@@ -613,6 +613,8 @@ def main(argv=None):
                     help='roll handle so cutting edge leads ("yes", max degrees e.g. "75", or "DEG:SINCE_S" e.g. "90:0.35")')
     au.add_argument('--balance', action='store_true',
                     help='apply Cascadeur-style grounded ZMP balance & weight-shift refinement')
+    au.add_argument('--hip-footwork', action='store_true', dest='hip_footwork',
+                    help='apply Active Ragdoll / PZAMeitouMotion hip-pivot lag, centripetal lean, pelvic roll, landing dip & ZMP footwork')
     au.add_argument('--trim', metavar='START:END',
                     help='slice clip to START:END seconds before refinement')
     au.add_argument('--races',
