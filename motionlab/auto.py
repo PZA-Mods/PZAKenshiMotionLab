@@ -39,6 +39,7 @@ WEAPON_PRESETS = {
     "plank":       r"data\items\weapons\mesh\flatTopper_bare.mesh",
     "sabre":       r"data\items\weapons\mesh\sabre02_bare.mesh",
     "polearm":     r"data\items\weapons\mesh\polearm01.mesh",
+    "naginata":    r"data\items\weapons\mesh\polearm05.mesh",
     "hacker":      r"data\items\weapons\mesh\hacker03_bare.mesh",
     "cleaver":     r"data\items\weapons\mesh\hacker05_bare.mesh",
     "chopper":     r"data\items\weapons\mesh\chopper02_bare.mesh",

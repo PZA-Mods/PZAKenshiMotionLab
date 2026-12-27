@@ -211,7 +211,7 @@ def test_webgl_studio_and_visual_renders(tmp_dir, bip, clip, bip_glb):
     html_path = os.path.join(st_dir, 'studio.html')
     html_txt = open(html_path, encoding='utf-8').read()
     assert 'webgl2' in html_txt and 'https://' not in html_txt and 'http://' not in html_txt, 'Studio HTML must be 100% zero-CDN offline WebGL2'
-    assert 'CoM / ZMP / Support' in html_txt and 'Sword Ribbon' in html_txt
+    assert 'CoM / ZMP / Support' in html_txt and ('Strike Ribbon' in html_txt or 'Sword Ribbon' in html_txt)
     print('PASS zero-CDN WebGL2 3D Studio HTML (%d KB)' % (len(html_txt) // 1024))
 
     # 2. Render fast 3-point lit contact sheet + inline WebP preview

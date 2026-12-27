@@ -344,7 +344,7 @@ textarea{width:100%;background:#14171d;color:var(--fg);border:1px solid var(--li
         <button id="btnMesh" class="active">Mesh</button>
         <button id="btnBones" class="active">Skeleton Heatmap</button>
         <button id="btnPhysics" class="active">CoM / ZMP / Support</button>
-        <button id="btnTrail" class="active">Sword Ribbon</button>
+        <button id="btnTrail" class="active">Strike Ribbon</button>
         <button id="btnGhost" class="active">A/B Ghost</button>
       </div>
       <div class="pill-bar">
@@ -628,7 +628,24 @@ function parseGLB(buf) {
   const height = (maxY > minY) ? (maxY - minY) : 1.0;
   const span = (maxX > minX) ? Math.hypot(maxX - minX, height, maxZ - minZ) : 2.0;
   const center = [(minX+maxX)*0.5 || 0, (minY+maxY)*0.45 || 0.5, (minZ+maxZ)*0.5 || 0];
+  let hasWeapon = false, weaponMinY = 0.0, weaponMaxY = 0.95;
+  const propNodeIdx = nodes.findIndex(nd => nd.name === "Bip01 Prop2");
+  const propW = propNodeIdx >= 0 ? Wrest[propNodeIdx] : null;
+  let wMin = 1e9, wMax = -1e9;
+  for (let i = 0, nvAll = vcol.length / 3; i < nvAll; i++) {
+    if (vcol[i*3+2] - vcol[i*3] > 0.04) {
+      hasWeapon = true;
+      if (propW) {
+        const dx = pos[i*3] - propW[12], dy = pos[i*3+1] - propW[13], dz = pos[i*3+2] - propW[14];
+        const along = dx * propW[4] + dy * propW[5] + dz * propW[6];
+        if (along < wMin) wMin = along;
+        if (along > wMax) wMax = along;
+      }
+    }
+  }
+  if (hasWeapon && wMax > wMin) { weaponMinY = wMin; weaponMaxY = wMax; }
   const scObj = {nodes, order, joints, ibm, pos, nrm, uvs, vcol, jnt, wgt, tris, clips, baseColor, height, span, center,
+                 hasWeapon, weaponMinY, weaponMaxY,
                  glTex: null, hasTex: false, skinnedPos: new Float32Array(pos), skinnedNrm: new Float32Array(nrm)};
   if (texBlobUrl && gl) {
     const img = new Image();
@@ -774,7 +791,8 @@ void main(){ fragColor = vCol; }`) : null;
 let sceneA = null, sceneB = null, activeClip = "", curTime = 0, playing = true;
 let camYaw = 38, camPitch = 16, camDist = 4.2, camTarget = [0, 0.9, 0];
 let showMesh = true, showBones = true, showPhysics = true, showTrail = true, showGhost = true;
-let ribbonTrail = []; // [{base, tip}]
+let ribbonTrail = []; // [{base, tip}] for weapon blades
+let fistTrail = [];   // [{lh, le, rh, re, lf, rf}] for unarmed boxing/kick strikes
 
 const vaoMesh = gl ? gl.createVertexArray() : null;
 const bufPos = gl ? gl.createBuffer() : null, bufNrm = gl ? gl.createBuffer() : null, bufUv = gl ? gl.createBuffer() : null, bufCol = gl ? gl.createBuffer() : null, bufIdx = gl ? gl.createBuffer() : null;
@@ -822,7 +840,7 @@ function loadPrimaryBuffer(buf) {
   }
   activeClip = pref;
   TELEMETRY = (TELEMETRY_BY_CLIP && TELEMETRY_BY_CLIP[activeClip]) || TELEMETRY_BY_CLIP[names[0]] || {};
-  curTime = 0; ribbonTrail = [];
+  curTime = 0; ribbonTrail = []; fistTrail = [];
   document.getElementById("stBones").textContent = `${sceneA.joints.length} bones`;
   document.getElementById("stTris").textContent = `${(sceneA.tris.length/3)|0} tris`;
   updateTelemetryLabels();
@@ -835,7 +853,7 @@ function updateTelemetryLabels() {
   document.getElementById("stHit").textContent = tech.hit_time_s !== undefined ? `${tech.hit_time_s}s · ${tech.reach}m (${tech.peak_speed_m_s||0} m/s)` : "-";
 }
 
-document.getElementById("clipSelect").onchange = e => { activeClip = e.target.value; curTime = 0; ribbonTrail = []; updateTelemetryLabels(); };
+document.getElementById("clipSelect").onchange = e => { activeClip = e.target.value; curTime = 0; ribbonTrail = []; fistTrail = []; updateTelemetryLabels(); };
 const btnPlay = document.getElementById("btnPlay");
 btnPlay.onclick = () => { playing = !playing; btnPlay.textContent = playing ? "Pause" : "Play"; };
 const scrubber = document.getElementById("scrubber");
@@ -843,7 +861,7 @@ scrubber.oninput = () => {
   if (!sceneA || !sceneA.clips[activeClip]) return;
   playing = false; btnPlay.textContent = "Play";
   curTime = (scrubber.value / 1000) * sceneA.clips[activeClip].length;
-  ribbonTrail = [];
+  ribbonTrail = []; fistTrail = [];
 };
 document.getElementById("btnPrev").onclick = () => { playing = false; btnPlay.textContent = "Play"; curTime = Math.max(0, curTime - 1/30); };
 document.getElementById("btnNext").onclick = () => {
@@ -998,7 +1016,7 @@ function tick(now) {
       if (playing && clipObj) {
         const spd = parseFloat(document.getElementById("speedSelect").value || "1");
         curTime += dt * spd;
-        if (curTime > L) { curTime = curTime % L; ribbonTrail = []; }
+        if (curTime > L) { curTime = curTime % L; ribbonTrail = []; fistTrail = []; }
       }
       scrubber.value = Math.round((curTime / L) * 1000);
       const telTimes = (TELEMETRY && TELEMETRY.times) || [];
@@ -1016,12 +1034,16 @@ function tick(now) {
         drawMeshScene(sceneB, vp, eye, [0.48, 0.56, 1.0], 0.36, [0,0,0], false);
       }
 
-      // Sword-arc 3D ribbon trail (Bip01 Prop2 local +Y blade)
+      // Weapon-arc 3D ribbon trail (armed scenes) OR dual-fist & kick strike ribbons (unarmed boxing/martial arts)
       const propJoint = sceneA.joints.findIndex(ji => sceneA.nodes[ji].name === "Bip01 Prop2");
-      if (propJoint >= 0) {
+      const techCat = (TELEMETRY && TELEMETRY.technique && TELEMETRY.technique.cat) || "";
+      const isUnarmedClip = !sceneA.hasWeapon && (techCat === "unarmed" || /unarmed|boxing|kickboxing|jab|cross|punch|flurry|exchange|kick|knockdown|walk|run|idle|roll|jump/i.test(activeClip));
+      if (!isUnarmedClip && propJoint >= 0) {
         const M = WA[sceneA.joints[propJoint]];
-        const base = [M[12], M[13], M[14]];
-        const tip = [M[12] + M[4]*0.95, M[13] + M[5]*0.95, M[14] + M[6]*0.95];
+        const tipLen = sceneA.hasWeapon ? Math.max(0.65, sceneA.weaponMaxY) : 0.95;
+        const baseOff = (sceneA.hasWeapon && tipLen > 1.25) ? 0.62 : 0.0;
+        const base = [M[12] + M[4]*baseOff, M[13] + M[5]*baseOff, M[14] + M[6]*baseOff];
+        const tip = [M[12] + M[4]*tipLen, M[13] + M[5]*tipLen, M[14] + M[6]*tipLen];
         if (playing || ribbonTrail.length === 0) {
           ribbonTrail.push({base, tip});
           if (ribbonTrail.length > 14) ribbonTrail.shift();
@@ -1033,6 +1055,60 @@ function tick(now) {
             const al = (k / ribbonTrail.length) * 0.42;
             pushTri(ribbonTris, a0.base, a0.tip, a1.tip, [0.96, 0.48, 0.24, al]);
             pushTri(ribbonTris, a0.base, a1.tip, a1.base, [0.96, 0.48, 0.24, al]);
+          }
+        }
+      } else if (isUnarmedClip) {
+        const findNodePos = nm => {
+          const j = sceneA.joints.findIndex(ji => sceneA.nodes[ji].name === nm);
+          if (j < 0) return null;
+          const M = WA[sceneA.joints[j]];
+          return [M[12], M[13], M[14]];
+        };
+        const lh = findNodePos("Bip01 L Hand"), le = findNodePos("Bip01 L Forearm");
+        const rh = findNodePos("Bip01 R Hand"), re = findNodePos("Bip01 R Forearm");
+        const lf = findNodePos("Bip01 L Foot"), lt = findNodePos("Bip01 L Toe0");
+        const rf = findNodePos("Bip01 R Foot"), rt = findNodePos("Bip01 R Toe0");
+        if (lh && rh && (playing || fistTrail.length === 0)) {
+          const fistTip = (h, e) => {
+            if (!e) return [h[0], h[1] + 0.06, h[2]];
+            const dx = h[0]-e[0], dy = h[1]-e[1], dz = h[2]-e[2], l = Math.hypot(dx,dy,dz)||1;
+            return [h[0] + (dx/l)*0.09, h[1] + (dy/l)*0.09, h[2] + (dz/l)*0.09];
+          };
+          fistTrail.push({
+            lh, lt_h: fistTip(lh, le),
+            rh, rt_h: fistTip(rh, re),
+            lf, lt_f: lt || (lf && [lf[0], lf[1]+0.08, lf[2]]),
+            rf, rt_f: rt || (rf && [rf[0], rf[1]+0.08, rf[2]])
+          });
+          if (fistTrail.length > 13) fistTrail.shift();
+        }
+        if (showTrail && fistTrail.length > 1) {
+          for (let k = 1; k < fistTrail.length; k++) {
+            const a0 = fistTrail[k-1], a1 = fistTrail[k], u = k / fistTrail.length;
+            const dL = Math.hypot(a1.lt_h[0]-a0.lt_h[0], a1.lt_h[1]-a0.lt_h[1], a1.lt_h[2]-a0.lt_h[2]);
+            const dR = Math.hypot(a1.rt_h[0]-a0.rt_h[0], a1.rt_h[1]-a0.rt_h[1], a1.rt_h[2]-a0.rt_h[2]);
+            if (dL > 0.012) {
+              const al = Math.min(0.46, u * dL * 5.5);
+              pushTri(ribbonTris, a0.lh, a0.lt_h, a1.lt_h, [0.22, 0.84, 0.96, al]);
+              pushTri(ribbonTris, a0.lh, a1.lt_h, a1.lh, [0.22, 0.84, 0.96, al]);
+              pushLine(lines, a0.lt_h, a1.lt_h, [0.45, 0.94, 1.0, Math.min(0.9, al*2)]);
+            }
+            if (dR > 0.012) {
+              const al = Math.min(0.48, u * dR * 5.5);
+              pushTri(ribbonTris, a0.rh, a0.rt_h, a1.rt_h, [0.96, 0.48, 0.24, al]);
+              pushTri(ribbonTris, a0.rh, a1.rt_h, a1.rh, [0.96, 0.48, 0.24, al]);
+              pushLine(lines, a0.rt_h, a1.rt_h, [1.0, 0.78, 0.42, Math.min(0.9, al*2)]);
+            }
+            for (const [f0, t0, f1, t1] of [[a0.lf, a0.lt_f, a1.lf, a1.lt_f], [a0.rf, a0.rt_f, a1.rf, a1.rt_f]]) {
+              if (f0 && t0 && f1 && t1 && f1[1] > floorY + 0.22) {
+                const dF = Math.hypot(t1[0]-t0[0], t1[1]-t0[1], t1[2]-t0[2]);
+                if (dF > 0.018) {
+                  const al = Math.min(0.48, u * dF * 5.0);
+                  pushTri(ribbonTris, f0, t0, t1, [0.98, 0.78, 0.26, al]);
+                  pushTri(ribbonTris, f0, t1, f1, [0.98, 0.78, 0.26, al]);
+                }
+              }
+            }
           }
         }
       }
