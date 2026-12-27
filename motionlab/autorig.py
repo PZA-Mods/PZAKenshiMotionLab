@@ -18,8 +18,8 @@ from .model import Skeleton
 from .shape import Surface
 from . import voxel
 
-VERSION = '0.3.0'
-PLANS = ('insect', 'quadruped', 'biped', 'crab', 'bird')
+VERSION = '0.4.0'
+PLANS = ('insect', 'arachnid', 'quadruped', 'biped', 'crab', 'serpent', 'bird')
 
 
 # ------------------------------------------------------------------ frame
@@ -102,20 +102,69 @@ def fit_polyline(points, k):
 
 # ------------------------------------------------------------------ analyse
 
-def _guess_plan(P):
-    """Heuristic plan pick for --plan auto from bounding proportions."""
+def _guess_plan(P, tris=None):
+    """Smart body-plan classifier for `--plan auto` using bounding proportions + coarse voxel limb topology."""
     lo, hi = P.min(0), P.max(0)
     dx, dy, dz = hi - lo
     horiz = max(dx, dz, 1e-6)
+    minor_h = min(dx, dz)
     if dy > 1.05 * horiz:
         return 'biped'
+    # Very slender elongated body (length > 3.4x both width and height, no lateral wingspan/legspan) -> serpent
+    if horiz > 3.4 * max(minor_h, dy):
+        return 'serpent'
+    if tris is not None and len(tris) > 0:
+        size = float(np.linalg.norm(hi - lo))
+        if size > 1e-6:
+            vs = size / 84.0
+            G = voxel.Grid(P, tris, vs)
+            r = max(2, int(round(0.03 * size / vs)))
+            body = voxel.sphere_dilate(voxel.sphere_erode(G.solid, r), r) & G.solid
+            keep = voxel.components(body)
+            if keep:
+                bmask = np.zeros_like(body)
+                k = keep[0]; bmask[k[:, 0], k[:, 1], k[:, 2]] = True
+                near_b = voxel.dilate(bmask, 1)
+                att = voxel.dilate(near_b, 1)
+                comps = voxel.components(G.solid & ~near_b)
+                n_low, n_wide_high, n_mid_claws = 0, 0, 0
+                H = max(float(dy), 1e-6)
+                min_len = 0.12 * H / vs
+                lat_ax = 0 if dz >= dx else 2
+                mid_lat = 0.5 * (lo[lat_ax] + hi[lat_ax])
+                for comp in comps:
+                    if len(comp) < 18:
+                        continue
+                    cs = set(map(tuple, comp))
+                    seeds = [v for v in cs if att[v]]
+                    if not seeds:
+                        continue
+                    dist = voxel.bfs_levels(comp, seeds)
+                    for tip in _limb_tips(cs, dist, min_len, 0.18 * H / vs):
+                        tc = G.centre(tip)
+                        if tc[1] < lo[1] + 0.30 * H:
+                            n_low += 1
+                        elif tc[1] > lo[1] + 0.38 * H and abs(tc[lat_ax] - mid_lat) > 0.22 * size:
+                            n_wide_high += 1
+                        elif tc[1] >= lo[1] + 0.15 * H:
+                            n_mid_claws += 1
+                if n_low == 0 and horiz > 2.2 * max(minor_h, dy):
+                    return 'serpent'
+                if n_low >= 7:
+                    return 'arachnid'
+                if n_low == 2 and n_wide_high >= 2:
+                    return 'bird'
+                if n_low >= 4 and n_mid_claws >= 2 and minor_h > 0.65 * horiz:
+                    return 'crab'
+                if n_low == 4 and n_wide_high == 0:
+                    return 'quadruped'
     return 'insect'
 
 
 def analyse(model, plan='insect', legs_bones=4, log=print):
     """Return (straightened model, landmarks dict)."""
     if plan == 'auto':
-        plan = _guess_plan(model.verts)
+        plan = _guess_plan(model.verts, model.tris)
         log('plan auto -> %s' % plan)
     if plan not in PLANS:
         raise ValueError('unknown body plan %r (known: %s)' % (plan, ', '.join(PLANS)))
@@ -135,14 +184,20 @@ def analyse(model, plan='insect', legs_bones=4, log=print):
     yaw = np.arctan2(ax[0], ax[1])
     R = yaw_matrix(-yaw); t = -(R @ np.array([c[0], 0, c[2]])); t[1] = -lo[1]
     turn = {'yaw_deg': float(np.degrees(-yaw)), 'move': [float(x) for x in t]}
-    for it in range(2):
+    for it in range(3):
         m2 = transformed(model, R, t)
         S = Surface(m2)
         lm = _analyse_frame(m2, S, legs_bones, log, plan=plan)
         feet = [l for l in lm['legs']]
         Ls = sorted([l for l in feet if l['side'] == 'L'], key=lambda l: -l['points'][-1][2])
         Rs = sorted([l for l in feet if l['side'] == 'R'], key=lambda l: -l['points'][-1][2])
-        if it == 1 or not Ls or not Rs: break
+        if it == 0 and len(feet) >= 2 and abs(len(Ls) - len(Rs)) > max(1, len(feet) // 2):
+            # Wide creatures (spiders, beetles) whose width beat their length got turned 90 deg sideways
+            R90 = yaw_matrix(0.5 * np.pi)
+            R = R90 @ R; t = R90 @ t; t[1] = -lo[1]
+            turn = {'yaw_deg': float(np.degrees(np.arctan2(R[0, 2], R[0, 0]))), 'move': [float(x) for x in t]}
+            continue
+        if it >= 1 or not Ls or not Rs: break
         mids = np.array([(np.array(a['points'][-1]) + np.array(b['points'][-1])) / 2 for a, b in zip(Ls, Rs)])
         hips = np.array([(np.array(a['points'][0]) + np.array(b['points'][0])) / 2 for a, b in zip(Ls, Rs)])
         q = np.r_[mids, hips]
@@ -285,6 +340,13 @@ def _analyse_frame(m, S, legs_bones, log, plan='insect'):
                 if p[1] < lo[1] + 0.30 * H: legs.append(e)
                 elif p[1] > lo[1] + 0.15 * H: arms.append(e)                      # claws / pincers (not wings!)
                 else: other.append(e)
+            elif plan == 'arachnid':
+                if p[1] < lo[1] + 0.34 * H: legs.append(e)                        # 8 walking legs
+                elif p[2] > root[2] and e['length'] >= 0.24 * size: arms.append(e)  # scorpion pincers / large pedipalps
+                elif p[2] > root[2]: ants.append(e)                               # fangs / chelicerae
+                else: other.append(e)
+            elif plan == 'serpent':
+                other.append(e)                                                   # limbless spine-driven body
             elif plan == 'bird':
                 if p[1] < lo[1] + 0.30 * H: legs.append(e)
                 elif root[1] > lo[1] + 0.35 * H and abs(p[0]) > 0.18 * size: wings.append(e)
@@ -350,17 +412,24 @@ def _analyse_frame(m, S, legs_bones, log, plan='insect'):
     # keep at least 25-30% of the body for abdomen / tail
     L_body = float(zmax - zmin)
     planted = [l['points'][0][2] for l in legs if l['points'][-1][1] <= lo[1] + 0.15 * H]
-    min_rear = 0.20 if plan in ('quadruped', 'crab', 'bird') else 0.30
+    min_rear = 0.72 if plan == 'serpent' else (0.20 if plan in ('quadruped', 'crab', 'bird') else 0.30)
     cands = [waist_z, float(zmin + min_rear * L_body)]
     if planted: cands.append(float(min(planted) - 0.05 * L_body))
-    waist_z = min(max(cands), neck_z - 0.2 * L_body)
+    waist_z = min(max(cands), neck_z - (0.08 if plan == 'serpent' else 0.2) * L_body)
     def cx_at(z): return float(np.interp(z, zs, spine[:, 0]))
     def side_of(e):
         return 'L' if e['points'][-1][0] > cx_at(e['points'][0][2]) else 'R'
     for l in legs: l['side'] = side_of(l)
+    cap_per_side = {'quadruped': 2, 'bird': 1, 'arachnid': 4}.get(plan)
+    kept_legs = []
     for side in 'LR':
-        sl = sorted([l for l in legs if l['side'] == side], key=lambda l: -l['points'][0][2])
+        sl = [l for l in legs if l['side'] == side]
+        if cap_per_side is not None and len(sl) > cap_per_side:
+            sl = sorted(sl, key=lambda l: -l['length'])[:cap_per_side]
+        sl = sorted(sl, key=lambda l: -l['points'][0][2])
         for i, l in enumerate(sl): l['name'] = 'leg_%s%d' % (side, i + 1)
+        kept_legs.extend(sl)
+    legs = kept_legs
     # wings / antennae / arms (claws): keep the long ones (spikes are short), pair them by their roots' x
     def keep_long(grp, frac, key='length'):
         if not grp: return grp

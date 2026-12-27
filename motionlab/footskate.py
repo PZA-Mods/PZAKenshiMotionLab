@@ -31,8 +31,21 @@ def _fk_all(clip, sk, fi):
     return W
 
 
-def _detect_plant_intervals(foot_pos, ankle_y, dt, height_margin=0.055, vel_thresh=0.35, min_len=3):
-    """Phase 1: detect contiguous footplant intervals [(i0, i1), ...] from world foot positions (T, 3)."""
+def _median3(a):
+    """3-frame median filter on 1D float array (suppresses single-frame GEM-X/SOMA-X video jitter)."""
+    if len(a) < 3:
+        return a.copy()
+    p = np.pad(a, (1, 1), mode='edge')
+    return np.median(np.stack([p[:-2], p[1:-1], p[2:]], axis=1), axis=1)
+
+
+def _detect_plant_intervals(foot_pos, ankle_y, dt, height_margin=0.055, vel_thresh=0.35, min_len=3,
+                            toe_pos=None, toe_floor_y=None):
+    """Phase 1: detect contiguous footplant intervals [(i0, i1), ...] from world foot/toe positions (T, 3).
+
+    Uses 3-frame median-filtered horizontal speed plus optional SOMA-X / Bip01 toe-ball contact so
+    single-frame video shake and heel-rise push-offs do not shatter stance plant intervals.
+    """
     T = len(foot_pos)
     if T < min_len:
         return []
@@ -41,12 +54,27 @@ def _detect_plant_intervals(foot_pos, ankle_y, dt, height_margin=0.055, vel_thre
         dv = np.linalg.norm(np.diff(foot_pos[:, [0, 2]], axis=0), axis=1) / max(dt, 1e-6)
         xz_vel[:-1] = dv
         xz_vel[-1] = dv[-1]
-    in_contact = (foot_pos[:, 1] <= ankle_y + float(height_margin)) & (xz_vel <= float(vel_thresh))
+    vel_med = _median3(xz_vel)
+    in_contact = (foot_pos[:, 1] <= ankle_y + float(height_margin)) & (vel_med <= float(vel_thresh))
 
-    # Morphological closing: bridge 1-frame flickers inside a plant
-    for t in range(1, T - 1):
-        if in_contact[t - 1] and in_contact[t + 1]:
-            in_contact[t] = True
+    if toe_pos is not None and toe_floor_y is not None and len(toe_pos) == T:
+        t_vel = np.zeros(T, dtype=np.float64)
+        if T >= 2:
+            tdv = np.linalg.norm(np.diff(toe_pos[:, [0, 2]], axis=0), axis=1) / max(dt, 1e-6)
+            t_vel[:-1] = tdv
+            t_vel[-1] = tdv[-1]
+        t_vel_med = _median3(t_vel)
+        # Toe-ball contact while heel rises slightly (up to 1.65x height_margin)
+        toe_down = ((toe_pos[:, 1] <= float(toe_floor_y) + float(height_margin) * 0.85)
+                    & (foot_pos[:, 1] <= ankle_y + float(height_margin) * 1.65)
+                    & (np.minimum(vel_med, t_vel_med) <= float(vel_thresh) * 1.15))
+        in_contact = in_contact | toe_down
+
+    # Morphological closing: bridge 1- and 2-frame video pose flickers inside a plant
+    for gap in (1, 2):
+        for t in range(gap, T - gap):
+            if in_contact[t - 1] and in_contact[t + gap]:
+                in_contact[t:t + gap] = True
 
     intervals = []
     t = 0
@@ -123,10 +151,10 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
 
     roles_map = reference.roles(sk)
     leg_chains = [
-        ('l', roles_map.get('l_thigh'), roles_map.get('l_knee'), roles_map.get('l_foot')),
-        ('r', roles_map.get('r_thigh'), roles_map.get('r_knee'), roles_map.get('r_foot')),
+        ('l', roles_map.get('l_thigh'), roles_map.get('l_knee'), roles_map.get('l_foot'), roles_map.get('l_toe')),
+        ('r', roles_map.get('r_thigh'), roles_map.get('r_knee'), roles_map.get('r_foot'), roles_map.get('r_toe')),
     ]
-    leg_chains = [(sd, th, kn, ft) for (sd, th, kn, ft) in leg_chains if None not in (th, kn, ft)]
+    leg_chains = [(sd, th, kn, ft, toe) for (sd, th, kn, ft, toe) in leg_chains if None not in (th, kn, ft)]
     if not leg_chains:
         return {'skipped': 'no_legs'}
 
@@ -152,7 +180,7 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
 
     ankle_y = {}
     leg_max_reach = {}
-    for sd, th, kn, ft in leg_chains:
+    for sd, th, kn, ft, _ in leg_chains:
         ankle_y[sd] = float(W_rest[ft][1, 3])
         lu = float(np.linalg.norm(W_rest[kn][:3, 3] - W_rest[th][:3, 3]))
         lv = float(np.linalg.norm(W_rest[ft][:3, 3] - W_rest[kn][:3, 3]))
@@ -160,19 +188,25 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
 
     # Sample original FK
     W_all = [_fk_all(clip, sk, fi) for fi in range(T)]
-    foot_pos = {sd: np.array([W_all[fi][ft][:3, 3] for fi in range(T)]) for sd, _, _, ft in leg_chains}
+    foot_pos = {sd: np.array([W_all[fi][ft][:3, 3] for fi in range(T)]) for sd, _, _, ft, _ in leg_chains}
+    toe_pos = {sd: (np.array([W_all[fi][toe][:3, 3] for fi in range(T)]) if toe is not None else None)
+               for sd, _, _, _, toe in leg_chains}
 
     # Phase 1: detect plant intervals & measure slide before
     intervals = {}
     slides_before = []
     floor_y_map = {}
-    for sd, _, _, _ in leg_chains:
+    toe_floor_map = {}
+    for sd, _, _, _, _ in leg_chains:
         # Use clip's own 5th-percentile lowest foot height so offset rigs/clips still detect ground plants
         floor_y = float(np.percentile(foot_pos[sd][:, 1], 5))
         floor_y_map[sd] = floor_y
+        tp = toe_pos[sd]
+        tf_y = float(np.percentile(tp[:, 1], 5)) if tp is not None else None
+        toe_floor_map[sd] = tf_y
         ivs = _detect_plant_intervals(foot_pos[sd], floor_y, dt,
                                       height_margin=height_margin, vel_thresh=vel_thresh,
-                                      min_len=min_plant_frames)
+                                      min_len=min_plant_frames, toe_pos=tp, toe_floor_y=tf_y)
         intervals[sd] = ivs
         for i0, i1 in ivs:
             xz = foot_pos[sd][i0:i1, [0, 2]]
@@ -183,13 +217,14 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
         return {'plant_intervals': 0, 'max_slide_before_m': 0.0, 'max_slide_after_m': 0.0}
 
     # Phase 2: build locked ankle target trajectories with cosine-blended transitions
-    foot_target = {sd: foot_pos[sd].copy() for sd, _, _, _ in leg_chains}
-    plant_weight = {sd: np.zeros(T, dtype=np.float64) for sd, _, _, _ in leg_chains}
+    foot_target = {sd: foot_pos[sd].copy() for sd, _, _, _, _ in leg_chains}
+    plant_weight = {sd: np.zeros(T, dtype=np.float64) for sd, _, _, _, _ in leg_chains}
 
-    for sd, _, _, _ in leg_chains:
+    for sd, _, _, _, _ in leg_chains:
         floor_y = floor_y_map[sd]
         for i0, i1 in intervals[sd]:
-            c_xz = np.mean(foot_pos[sd][i0:i1, [0, 2]], axis=0)
+            # Robust median XZ center resists boundary swing frames on noisy SOMA-X / GEM-X captures
+            c_xz = np.median(foot_pos[sd][i0:i1, [0, 2]], axis=0)
             c_lock = np.array([c_xz[0], floor_y, c_xz[1]], dtype=np.float64)
             foot_target[sd][i0:i1] = c_lock[None, :]
             plant_weight[sd][i0:i1] = 1.0
@@ -211,7 +246,7 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
     for fi in range(T):
         shift = np.zeros(3, dtype=np.float64)
         for _it in range(3):
-            for sd, th, _, _ in leg_chains:
+            for sd, th, _, _, _ in leg_chains:
                 if plant_weight[sd][fi] < 0.05:
                     continue
                 p_hip = W_all[fi][th][:3, 3] + shift
@@ -236,9 +271,9 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
             R_par = np.eye(3) if p_root < 0 else W_all[fi][p_root][:3, :3]
             tr_root['t'][fi] = tr_root['t'][fi] + R_par.T @ root_shifts[fi]
 
-    # Phase 4: analytical 2-bone leg IK with 1-DOF knee hinge lock
-    for sd, th, kn, ft in leg_chains:
-        for bi in (th, kn):
+    # Phase 4: analytical 2-bone leg IK with 1-DOF knee hinge lock + world foot facing preservation
+    for sd, th, kn, ft, _ in leg_chains:
+        for bi in (th, kn, ft):
             tr = clip.tracks.setdefault(bi, {})
             if 'r' not in tr:
                 tr['r'] = np.broadcast_to(np.asarray(sk.rest_q[bi], float), (T, 4)).copy()
@@ -255,13 +290,14 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
         else:
             fwd = np.array([0.0, 0.0, 1.0])
 
-        for sd, th, kn, ft in leg_chains:
+        for sd, th, kn, ft, _ in leg_chains:
             w = float(plant_weight[sd][fi])
             if w < 1e-4:
                 continue
             p_hip = W[th][:3, 3]
             p_kn = W[kn][:3, 3]
             p_ft = W[ft][:3, 3]
+            R_ft_world_old = W[ft][:3, :3].copy()
             tgt = p_ft * (1.0 - w) + foot_target[sd][fi] * w
             R_th_d, R_kn_d = _solve_2bone_leg_ik_world(p_hip, p_kn, p_ft, tgt, fwd)
 
@@ -277,23 +313,31 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
             dq_kn = mx.q_mul(mx.q_conj(sk.rest_q[kn]), q_kn_loc)
             qs_kn, _, _, _ = ac.swing_twist_decompose(dq_kn, shin_ax)
             q_kn_new = mx.q_mul(sk.rest_q[kn], qs_kn)
+            R_kn_final_w = R_th_new_w @ mx.q_to_m3(q_kn_new)
+            # Counter-rotate foot so locking the ankle never pitches toes through the ground
+            q_ft_keep = mx.m3_to_q(R_kn_final_w.T @ R_ft_world_old)
 
-            # Jump guard: reject degenerate IK flips (> 40 deg delta from pre-IK pose)
+            # Jump guard: reject degenerate IK flips (> 65 deg delta from pre-IK pose)
             q_th_old = clip.tracks[th]['r'][fi]
             q_kn_old = clip.tracks[kn]['r'][fi]
+            q_ft_old = clip.tracks[ft]['r'][fi]
             th_jump = float(np.degrees(2.0 * np.arccos(np.clip(abs(np.dot(q_th_old, q_th_new)), 0.0, 1.0))))
             kn_jump = float(np.degrees(2.0 * np.arccos(np.clip(abs(np.dot(q_kn_old, q_kn_new)), 0.0, 1.0))))
-            if th_jump <= 40.0 and kn_jump <= 40.0:
+            if th_jump <= 65.0 and kn_jump <= 65.0:
                 if np.dot(q_th_new, q_th_old) < 0.0:
                     q_th_new = -q_th_new
                 if np.dot(q_kn_new, q_kn_old) < 0.0:
                     q_kn_new = -q_kn_new
+                q_ft_new = mx.q_slerp(q_ft_old, q_ft_keep, w)
+                if np.dot(q_ft_new, q_ft_old) < 0.0:
+                    q_ft_new = -q_ft_new
                 clip.tracks[th]['r'][fi] = q_th_new
                 clip.tracks[kn]['r'][fi] = q_kn_new
+                clip.tracks[ft]['r'][fi] = q_ft_new
 
     # Enforce quaternion sign continuity on modified leg tracks
-    for sd, th, kn, ft in leg_chains:
-        for bi in (th, kn):
+    for sd, th, kn, ft, _ in leg_chains:
+        for bi in (th, kn, ft):
             qs = clip.tracks[bi]['r']
             for i in range(1, len(qs)):
                 if float(np.dot(qs[i], qs[i - 1])) < 0.0:
@@ -302,7 +346,7 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
     # Phase 5: measure residual slide after cleanup
     W_after = [_fk_all(clip, sk, fi) for fi in range(T)]
     slides_after = []
-    for sd, _, _, ft in leg_chains:
+    for sd, _, _, ft, _ in leg_chains:
         fp_after = np.array([W_after[fi][ft][:3, 3] for fi in range(T)])
         for i0, i1 in intervals[sd]:
             xz = fp_after[i0:i1, [0, 2]]

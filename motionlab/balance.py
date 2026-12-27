@@ -1,0 +1,403 @@
+# PZA's Kenshi Motion Lab - Cascadeur-style Grounded AutoPhysics: ZMP, Capture Point & Weight-Shift Balance.
+# Pure numpy; commercial-clean (zero external weights or datasets).
+# Author: PZA. Licence: GPLv3 or later.
+"""Dynamic grounded balance analysis and root weight-shift refinement.
+
+Models whole-body Center of Mass (CoM) c(t) using Winter (2009) anthropometric mass
+fractions (plus optional held weapon mass on Bip01 Prop2), computes the Zero-Moment Point
+(ZMP) and Capture Point against the time-varying foot/hand support polygon, and shifts
+pelvis horizontal weight over active stance contacts when quasi-static leans drift
+off-balance—while keeping planted feet locked via analytical 2-bone leg IK.
+"""
+import numpy as np
+from . import amor, footskate, grip, mathx as mx, reference
+
+GRAVITY = 9.81
+BODY_MASS_KG = 75.0
+SOLE_MARGIN_M = 0.095  # anatomical foot sole half-width / heel-ball support margin
+
+WEAPON_MASS_KG = {
+    "katana": 1.4,
+    "sabre": 1.8,
+    "hacker": 3.2,
+    "blunt": 3.8,
+    "polearm": 3.5,
+    "nodachi": 2.6,
+    "plank": 14.0,
+    "falling_sun": 12.0,
+    "heavy": 12.0,
+    "club": 3.5,
+}
+
+
+def resolve_weapon_mass(weapon=None, weapon_kg=None):
+    """Return held weapon mass (kg) from an explicit float or weapon preset name."""
+    if weapon_kg is not None:
+        return max(0.0, float(weapon_kg))
+    if not weapon:
+        return 0.0
+    key = str(weapon).strip().lower()
+    for preset, m in WEAPON_MASS_KG.items():
+        if preset in key:
+            return m
+    return 2.0
+
+
+def _smooth_1d(arr, sigma_frames):
+    if len(arr) < 3 or sigma_frames <= 0.0:
+        return arr.copy()
+    r = max(1, int(np.ceil(2.5 * sigma_frames)))
+    offs = np.arange(-r, r + 1, dtype=np.float64)
+    k = np.exp(-0.5 * (offs / float(sigma_frames)) ** 2)
+    k /= k.sum()
+    return np.convolve(np.pad(arr, (r, r), mode="edge"), k, mode="valid")
+
+
+def _smooth_nd(arr, sigma_frames):
+    out = np.asarray(arr, dtype=np.float64).copy()
+    for c in range(out.shape[1]):
+        out[:, c] = _smooth_1d(out[:, c], sigma_frames)
+    return out
+
+
+def _closest_point_on_polygon_2d(pt, poly_pts):
+    """Closest point to `pt` (2,) inside the convex hull / segment / point set `poly_pts` (K, 2)."""
+    K = len(poly_pts)
+    if K == 0:
+        return pt.copy(), 0.0
+    if K == 1:
+        d = float(np.linalg.norm(pt - poly_pts[0]))
+        return poly_pts[0].copy(), d
+    if K == 2:
+        a, b = poly_pts[0], poly_pts[1]
+        ab = b - a
+        L2 = float(np.dot(ab, ab))
+        u = float(np.clip(np.dot(pt - a, ab) / max(L2, 1e-12), 0.0, 1.0))
+        q = a + u * ab
+        return q, float(np.linalg.norm(pt - q))
+
+    # Build 2D convex hull (Monotone Chain, K <= 8 contact joints)
+    pts = sorted({(float(p[0]), float(p[1])) for p in poly_pts})
+    if len(pts) <= 2:
+        return _closest_point_on_polygon_2d(pt, np.array(pts, dtype=np.float64))
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0.0:
+            lower.pop()
+        lower.append(p)
+    upper = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0.0:
+            upper.pop()
+        upper.append(p)
+    hull = np.array(lower[:-1] + upper[:-1], dtype=np.float64)
+    H = len(hull)
+    # Check if inside CCW convex hull
+    inside = True
+    best_q = hull[0]
+    best_d = float("inf")
+    px, py = float(pt[0]), float(pt[1])
+    for i in range(H):
+        a = hull[i]
+        b = hull[(i + 1) % H]
+        if cross(a, b, (px, py)) < -1e-9:
+            inside = False
+        ab = b - a
+        L2 = float(np.dot(ab, ab))
+        u = float(np.clip(((px - a[0]) * ab[0] + (py - a[1]) * ab[1]) / max(L2, 1e-12), 0.0, 1.0))
+        q = a + u * ab
+        d = float(np.linalg.norm(pt - q))
+        if d < best_d:
+            best_d = d
+            best_q = q
+    if inside:
+        return pt.copy(), 0.0
+    return best_q, best_d
+
+
+def compute_com_and_zmp(clip, sk, weapon_kg=0.0):
+    """Compute world-space CoM c(t) (T, 3), ZMP (T, 2), Capture Point (T, 2), and support telemetry."""
+    ts = np.asarray(clip.times, dtype=np.float64)
+    T = len(ts)
+    roles_map = reference.roles(sk)
+    if T < 3 or not roles_map:
+        return None
+    dt = max(float(np.median(np.diff(ts))), 1e-4)
+
+    W_all = [footskate._fk_all(clip, sk, fi) for fi in range(T)]
+    world_roles = {r: np.array([W_all[fi][bi][:3, 3] for fi in range(T)]) for r, bi in roles_map.items()}
+
+    segs = [(p, d, m) for (p, d, m, _) in amor.ANTHRO_SEGMENTS if p in world_roles and d in world_roles]
+    if segs:
+        m_sum = sum(m for _, _, m in segs)
+        com = np.zeros((T, 3), dtype=np.float64)
+        for p, d, m in segs:
+            com += (m / max(m_sum, 1e-9)) * 0.5 * (world_roles[p] + world_roles[d])
+    else:
+        any_pos = next(iter(world_roles.values()))
+        com = any_pos.copy()
+
+    # Include held weapon CoM (~0.45 m up Bip01 Prop2 local +Y blade axis) when armed
+    w_mass = max(0.0, float(weapon_kg))
+    if w_mass > 0.0 and grip.PROP in sk.names:
+        pi = sk.names.index(grip.PROP)
+        w_com = np.array([W_all[fi][pi][:3, 3] + W_all[fi][pi][:3, 1] * 0.45 for fi in range(T)])
+        tot = BODY_MASS_KG + w_mass
+        com = (BODY_MASS_KG * com + w_mass * w_com) / tot
+
+    # Smooth CoM slightly before 2nd derivative to filter 30fps quantization noise
+    sigma_d = max(0.8, 0.04 / dt)
+    com_s = _smooth_nd(com, sigma_d)
+    vel = np.gradient(com_s, ts, axis=0)
+    acc = np.gradient(vel, ts, axis=0)
+
+    # Identify ground contacts per frame (feet, toes, plus hands/knees if crouching/down)
+    contact_roles = [r for r in ("l_foot", "l_toe", "r_foot", "r_toe") if r in world_roles]
+    extra_roles = [r for r in ("l_knee", "r_knee", "l_hand", "r_hand") if r in world_roles]
+    if not contact_roles:
+        return None
+
+    all_foot_y = np.concatenate([world_roles[r][:, 1] for r in contact_roles])
+    floor_y = float(np.percentile(all_foot_y, 5))
+
+    g_eff = np.maximum(GRAVITY + acc[:, 1], 1.5)
+    h_com = np.maximum(com_s[:, 1] - floor_y, 0.05)
+    zmp = com_s[:, [0, 2]] - (h_com / g_eff)[:, None] * acc[:, [0, 2]]
+    cap = com_s[:, [0, 2]] + np.sqrt(h_com / GRAVITY)[:, None] * vel[:, [0, 2]]
+
+    zmp_target = np.zeros((T, 2), dtype=np.float64)
+    zmp_outside = np.zeros(T, dtype=np.float64)
+    com_outside = np.zeros(T, dtype=np.float64)
+    grounded = np.zeros(T, dtype=bool)
+    support_polys = []
+
+    role_floors = {r: float(np.percentile(world_roles[r][:, 1], 5)) for r in contact_roles}
+    for fi in range(T):
+        pts = []
+        for r in contact_roles:
+            if world_roles[r][fi, 1] <= role_floors[r] + 0.075:
+                pts.append(world_roles[r][fi, [0, 2]])
+        for r in extra_roles:
+            if world_roles[r][fi, 1] <= floor_y + 0.085:
+                pts.append(world_roles[r][fi, [0, 2]])
+        poly = np.array(pts, dtype=np.float64) if pts else np.zeros((0, 2), dtype=np.float64)
+        support_polys.append(poly)
+        if len(poly) > 0:
+            grounded[fi] = True
+            q_zmp, d_zmp = _closest_point_on_polygon_2d(zmp[fi], poly)
+            _, d_com = _closest_point_on_polygon_2d(com_s[fi, [0, 2]], poly)
+            eff_zmp = max(0.0, d_zmp - SOLE_MARGIN_M)
+            eff_com = max(0.0, d_com - SOLE_MARGIN_M)
+            zmp_outside[fi] = eff_zmp
+            com_outside[fi] = eff_com
+            if eff_zmp > 0.0 and d_zmp > 1e-9:
+                # Target sits just inside the expanded sole boundary
+                zmp_target[fi] = zmp[fi] + (q_zmp - zmp[fi]) * (eff_zmp / d_zmp)
+            else:
+                zmp_target[fi] = zmp[fi]
+        else:
+            zmp_target[fi] = zmp[fi]
+
+    return {
+        "times": ts,
+        "floor_y": floor_y,
+        "com": com,
+        "vel": vel,
+        "acc": acc,
+        "zmp": zmp,
+        "capture_point": cap,
+        "zmp_target": zmp_target,
+        "zmp_outside_m": zmp_outside,
+        "com_outside_m": com_outside,
+        "grounded": grounded,
+        "support_polys": support_polys,
+        "peak_grf_g": float(np.max(g_eff) / GRAVITY),
+    }
+
+
+def grade_balance(clip, sk, weapon=None, weapon_kg=None):
+    """Return physical balance scorecard dict for a MotionLab Clip."""
+    w_kg = resolve_weapon_mass(weapon=weapon, weapon_kg=weapon_kg)
+    data = compute_com_and_zmp(clip, sk, weapon_kg=w_kg)
+    if data is None:
+        return {"skipped": "insufficient_frames_or_roles"}
+    gr = data["grounded"]
+    n_gr = int(gr.sum())
+    n_air = int((~gr).sum())
+    if n_gr == 0:
+        return {
+            "grounded_frames": 0,
+            "airborne_frames": n_air,
+            "balanced_ratio": 1.0,
+            "mean_zmp_outside_m": 0.0,
+            "max_zmp_outside_m": 0.0,
+            "peak_grf_g": round(data["peak_grf_g"], 2),
+            "weapon_mass_kg": round(w_kg, 2),
+        }
+    zo = data["zmp_outside_m"][gr]
+    return {
+        "grounded_frames": n_gr,
+        "airborne_frames": n_air,
+        "balanced_ratio": round(float(np.mean(zo <= 0.015)), 4),
+        "mean_zmp_outside_m": round(float(np.mean(zo)), 4),
+        "max_zmp_outside_m": round(float(np.max(zo)), 4),
+        "peak_grf_g": round(data["peak_grf_g"], 2),
+        "weapon_mass_kg": round(w_kg, 2),
+    }
+
+
+def refine_clip_balance(clip, sk, strength=0.65, weapon=None, weapon_kg=None, max_shift_m=0.14):
+    """Cascadeur-style grounded weight-shift solver: shifts pelvis horizontal weight toward the
+    active foot support polygon when quasi-static leans leave the ZMP unsupported, then re-locks
+    planted feet via analytical 2-bone leg IK + world foot facing preservation.
+    """
+    w_kg = resolve_weapon_mass(weapon=weapon, weapon_kg=weapon_kg)
+    before = compute_com_and_zmp(clip, sk, weapon_kg=w_kg)
+    if before is None:
+        return {"skipped": "insufficient_frames_or_roles"}
+
+    ts = before["times"]
+    T = len(ts)
+    dt = max(float(np.median(np.diff(ts))), 1e-4)
+    roles_map = reference.roles(sk)
+    t_bones = [bi for bi, tr in clip.tracks.items() if "t" in tr]
+    root_i = roles_map.get("hips", None)
+    if root_i not in t_bones:
+        roots = [i for i, p in enumerate(sk.parents) if p < 0 and i in t_bones]
+        root_i = roots[0] if roots else (t_bones[0] if t_bones else 0)
+
+    # Attenuate shift during high horizontal acceleration (fast lunges/spins keep their momentum)
+    # and on airborne or lying-down frames
+    horiz_acc = np.linalg.norm(before["acc"][:, [0, 2]], axis=1)
+    quasi_static = np.exp(-((horiz_acc / 7.5) ** 2))
+    hips_h = before["com"][:, 1] - before["floor_y"]
+    standing_gate = np.clip((hips_h - 0.40) / 0.25, 0.0, 1.0)
+    gate = before["grounded"].astype(np.float64) * quasi_static * standing_gate * float(np.clip(strength, 0.0, 1.0))
+
+    raw_delta_xz = (before["zmp_target"] - before["zmp"]) * gate[:, None]
+    mags = np.linalg.norm(raw_delta_xz, axis=1, keepdims=True)
+    cap = float(max(0.01, max_shift_m))
+    raw_delta_xz = np.where(mags > cap, raw_delta_xz * (cap / np.maximum(mags, 1e-9)), raw_delta_xz)
+
+    # Wide temporal smoothing (~0.18 s sigma) so weight transfer feels organic and never adds hip jerk
+    smooth_delta_xz = _smooth_nd(raw_delta_xz, max(2.0, 0.18 / dt))
+    # Fade to zero on airborne frames so flight takeoffs stay crisp
+    air_gate = _smooth_1d(before["grounded"].astype(np.float64), max(1.5, 0.08 / dt))
+    smooth_delta_xz *= air_gate[:, None]
+
+    max_applied = float(np.max(np.linalg.norm(smooth_delta_xz, axis=1)))
+    if max_applied < 1e-4:
+        rep = grade_balance(clip, sk, weapon_kg=w_kg)
+        rep["max_pelvis_shift_m"] = 0.0
+        rep["zmp_outside_before_m"] = round(float(np.max(before["zmp_outside_m"][before["grounded"]])) if before["grounded"].any() else 0.0, 4)
+        rep["zmp_outside_after_m"] = rep["zmp_outside_before_m"]
+        return rep
+
+    # Snapshot planted foot world positions & orientations BEFORE moving pelvis so stance feet stay anchored
+    from . import anatomy_critic as ac
+    W_pre = [footskate._fk_all(clip, sk, fi) for fi in range(T)]
+    leg_chains = [
+        (sd, roles_map.get(sd + "_thigh"), roles_map.get(sd + "_knee"), roles_map.get(sd + "_foot"))
+        for sd in ("l", "r")
+    ]
+    leg_chains = [(sd, th_i, kn_i, ft_i) for (sd, th_i, kn_i, ft_i) in leg_chains if None not in (th_i, kn_i, ft_i)]
+    W_rest = sk.world_rest()
+    leg_reach = {}
+    foot_pre = {}
+    foot_rot_pre = {}
+    foot_grounded = {}
+    for sd, th_i, kn_i, ft_i in leg_chains:
+        lu = float(np.linalg.norm(W_rest[kn_i][:3, 3] - W_rest[th_i][:3, 3]))
+        lv = float(np.linalg.norm(W_rest[ft_i][:3, 3] - W_rest[kn_i][:3, 3]))
+        leg_reach[sd] = (lu + lv) * 0.992
+        fp = np.array([W_pre[fi][ft_i][:3, 3] for fi in range(T)])
+        foot_pre[sd] = fp
+        foot_rot_pre[sd] = [W_pre[fi][ft_i][:3, :3].copy() for fi in range(T)]
+        fy_floor = float(np.percentile(fp[:, 1], 5))
+        foot_grounded[sd] = np.clip((fy_floor + 0.085 - fp[:, 1]) / 0.045, 0.0, 1.0)
+
+    tr_root = clip.tracks.setdefault(root_i, {})
+    if "t" not in tr_root:
+        tr_root["t"] = np.broadcast_to(np.asarray(sk.rest_t[root_i], float), (T, 3)).copy()
+    else:
+        tr_root["t"] = np.asarray(tr_root["t"], dtype=np.float64).copy()
+
+    applied_shifts = np.zeros(T, dtype=np.float64)
+    for fi in range(T):
+        shift_w = np.array([smooth_delta_xz[fi, 0], 0.0, smooth_delta_xz[fi, 1]], dtype=np.float64)
+        # Keep shifted hip inside reach sphere of every grounded foot anchor
+        for sd, th_i, _, _ in leg_chains:
+            w_f = float(foot_grounded[sd][fi])
+            if w_f < 0.1:
+                continue
+            hip_new = W_pre[fi][th_i][:3, 3] + shift_w
+            diff = hip_new - foot_pre[sd][fi]
+            dist = float(np.linalg.norm(diff))
+            lim = leg_reach[sd]
+            if dist > lim and dist > 1e-6:
+                shift_w -= (diff / dist) * (dist - lim)
+        applied_shifts[fi] = float(np.linalg.norm(shift_w))
+        p_root = sk.parents[root_i]
+        R_par = np.eye(3) if p_root < 0 else W_pre[fi][p_root][:3, :3]
+        tr_root["t"][fi] = tr_root["t"][fi] + R_par.T @ shift_w
+
+    # Re-solve 2-bone leg IK back to the pre-shift floor anchors + preserve world foot orientation
+    for sd, th_i, kn_i, ft_i in leg_chains:
+        for bi in (th_i, kn_i, ft_i):
+            tr_b = clip.tracks.setdefault(bi, {})
+            if "r" not in tr_b:
+                tr_b["r"] = np.broadcast_to(np.asarray(sk.rest_q[bi], float), (T, 4)).copy()
+            else:
+                tr_b["r"] = np.asarray(tr_b["r"], dtype=np.float64).copy()
+
+    l_th = roles_map.get("l_thigh")
+    r_th = roles_map.get("r_thigh")
+    for fi in range(T):
+        W = footskate._fk_all(clip, sk, fi)
+        if l_th is not None and r_th is not None:
+            left_v = W[l_th][:3, 3] - W[r_th][:3, 3]
+            fwd = np.cross(left_v, [0.0, 1.0, 0.0])
+            fwd = mx.norm(fwd) if float(np.linalg.norm(fwd)) > 1e-4 else np.array([0.0, 0.0, 1.0])
+        else:
+            fwd = np.array([0.0, 0.0, 1.0])
+        for sd, th_i, kn_i, ft_i in leg_chains:
+            w_f = float(foot_grounded[sd][fi])
+            if w_f < 1e-3:
+                continue
+            p_hip = W[th_i][:3, 3]
+            p_kn = W[kn_i][:3, 3]
+            p_ft = W[ft_i][:3, 3]
+            tgt = (1.0 - w_f) * p_ft + w_f * foot_pre[sd][fi]
+            R_th_d, R_kn_d = footskate._solve_2bone_leg_ik_world(p_hip, p_kn, p_ft, tgt, fwd)
+            p_th_par = sk.parents[th_i]
+            R_par_th = np.eye(3) if p_th_par < 0 else W[p_th_par][:3, :3]
+            R_th_new_w = R_th_d @ W[th_i][:3, :3]
+            q_th_new = mx.m3_to_q(R_par_th.T @ R_th_new_w)
+            R_kn_new_w = R_kn_d @ (R_th_d @ W[kn_i][:3, :3])
+            q_kn_loc = mx.m3_to_q(R_th_new_w.T @ R_kn_new_w)
+            shin_ax = mx.norm(sk.rest_t[ft_i]) if np.linalg.norm(sk.rest_t[ft_i]) > 1e-4 else np.array([1.0, 0.0, 0.0])
+            dq_kn = mx.q_mul(mx.q_conj(sk.rest_q[kn_i]), q_kn_loc)
+            qs_kn, _, _, _ = ac.swing_twist_decompose(dq_kn, shin_ax)
+            q_kn_new = mx.q_mul(sk.rest_q[kn_i], qs_kn)
+            R_kn_final_w = R_th_new_w @ mx.q_to_m3(q_kn_new)
+            q_ft_keep = mx.m3_to_q(R_kn_final_w.T @ foot_rot_pre[sd][fi])
+            clip.tracks[th_i]["r"][fi] = q_th_new
+            clip.tracks[kn_i]["r"][fi] = q_kn_new
+            clip.tracks[ft_i]["r"][fi] = mx.q_slerp(clip.tracks[ft_i]["r"][fi], q_ft_keep, w_f)
+
+    for _, th_i, kn_i, ft_i in leg_chains:
+        for bi in (th_i, kn_i, ft_i):
+            clip.tracks[bi]["r"] = amor.unroll_quaternions(clip.tracks[bi]["r"])
+    max_applied = float(applied_shifts.max()) if len(applied_shifts) else 0.0
+
+    after = grade_balance(clip, sk, weapon_kg=w_kg)
+    after["max_pelvis_shift_m"] = round(max_applied, 4)
+    after["zmp_outside_before_m"] = round(
+        float(np.max(before["zmp_outside_m"][before["grounded"]])) if before["grounded"].any() else 0.0, 4
+    )
+    after["zmp_outside_after_m"] = after["max_zmp_outside_m"]
+    return after

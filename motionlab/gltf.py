@@ -23,8 +23,10 @@ def _at(lst, i, what):
 
 
 def read_glb_raw(path_or_bytes):
-    if isinstance(path_or_bytes, (bytes, bytearray)):
-        d = path_or_bytes
+    if isinstance(path_or_bytes, (bytes, bytearray, memoryview)):
+        d = bytes(path_or_bytes)
+    elif hasattr(path_or_bytes, 'read'):
+        d = path_or_bytes.read()
     else:
         import os
         if os.path.getsize(path_or_bytes) > MAX_GLB: raise GlbError('file is larger than %d MB' % (MAX_GLB >> 20))
@@ -236,9 +238,8 @@ class _Bin:
         self.accessors.append(a); return len(self.accessors) - 1
 
 
-def write_glb(path, model, clips=(), skeleton=None, joints=None, weights=None, tails=None):
-    """Write `model` (world-rest geometry) skinned to `skeleton` (default model.skeleton) with `clips`
-    (list of bake.Clip). Materials and images are copied from the source .glb when there is one."""
+def write_glb_bytes(model, clips=(), skeleton=None, joints=None, weights=None, tails=None):
+    """Serialize `model` + `clips` to an in-memory .glb `bytes` blob (zero disk I/O for serverless workers)."""
     sk = skeleton or model.skeleton
     J = model.joints if joints is None else joints
     Wt = model.weights if weights is None else weights
@@ -319,13 +320,21 @@ def write_glb(path, model, clips=(), skeleton=None, joints=None, weights=None, t
     jb = json.dumps(js, separators=(',', ':')).encode('utf-8')
     jb += b' ' * ((4 - len(jb) % 4) % 4)
     total = 12 + 8 + len(jb) + 8 + len(b.data)
-    out = struct.pack('<4sII', b'glTF', 2, total) + struct.pack('<II', len(jb), 0x4E4F534A) + jb + \
-        struct.pack('<II', len(b.data), 0x004E4942) + bytes(b.data)
+    return (struct.pack('<4sII', b'glTF', 2, total) + struct.pack('<II', len(jb), 0x4E4F534A) + jb +
+            struct.pack('<II', len(b.data), 0x004E4942) + bytes(b.data))
+
+
+def write_glb(path, model, clips=(), skeleton=None, joints=None, weights=None, tails=None):
+    """Write `model` (world-rest geometry) skinned to `skeleton` (default model.skeleton) with `clips`
+    (list of bake.Clip). When `path` is None, returns `bytes` directly without touching disk."""
+    out = write_glb_bytes(model, clips=clips, skeleton=skeleton, joints=joints, weights=weights, tails=tails)
+    if path is None:
+        return out
     tmp = str(path) + '.tmp'
     with open(tmp, 'wb') as f: f.write(out)
     import os
     os.replace(tmp, path)
-    return total
+    return len(out)
 
 
 def read_clips(path):

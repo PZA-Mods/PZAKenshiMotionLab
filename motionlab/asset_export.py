@@ -193,12 +193,15 @@ def write_ogre_mesh(model, skel_name, path, material_name=None, units=KENSHI_UNI
 
     out = bytearray(struct.pack('<H', M_HEADER) + _ostr(MESH_VERSION))
     out += _chunk(M_MESH, bytes(mesh_body))
+    info = {'bytes': len(out), 'submeshes': len(parts), 'skinned': skinned,
+            'max_bones_per_submesh': max(bone_counts, default=0)}
+    if path is None:
+        return bytes(out), info
     tmp = path + '.tmp'
     with open(tmp, 'wb') as f:
         f.write(out)
     os.replace(tmp, path)
-    return {'bytes': len(out), 'submeshes': len(parts), 'skinned': skinned,
-            'max_bones_per_submesh': max(bone_counts, default=0)}
+    return info
 
 
 # ------------------------------------------------------------------ fresh Ogre .skeleton writer
@@ -427,6 +430,8 @@ def write_dds(rgba, path, fmt='DXT5'):
     hdr += b'\x00' * 44
     hdr += struct.pack('<II', 32, 0x4) + fmt.encode('ascii') + b'\x00' * 20
     hdr += struct.pack('<I', caps) + b'\x00' * 16
+    if path is None:
+        return bytes(hdr) + b''.join(levels)
     tmp = path + '.tmp'
     with open(tmp, 'wb') as f:
         f.write(hdr)
@@ -529,17 +534,57 @@ def export_textures(glb_path, out_dir, stem, max_size=2048):
     met[:, :, 0] = met[:, :, 1] = met[:, :, 2] = mbyte
     met[:, :, 3] = 255
 
-    dp = os.path.join(out_dir, stem + '_d.dds')
-    np_ = os.path.join(out_dir, stem + '_n.dds')
-    mp = os.path.join(out_dir, stem + '_m.dds')
-    write_dds(diff, dp, 'DXT5')
-    write_dds(nrm, np_, 'DXT5' if cutout else 'DXT1')
-    write_dds(met, mp, 'DXT1')
-    return {'diffuse': dp, 'normal': np_, 'metal': mp, 'cutout': cutout,
-            'sizes': {'diffuse': [dw, dh], 'normal': [nw, nh], 'metal': [mw, mh]}}
+    dp = os.path.join(out_dir, stem + '_d.dds') if out_dir is not None else None
+    np_ = os.path.join(out_dir, stem + '_n.dds') if out_dir is not None else None
+    mp = os.path.join(out_dir, stem + '_m.dds') if out_dir is not None else None
+    d_res = write_dds(diff, dp, 'DXT5')
+    n_res = write_dds(nrm, np_, 'DXT5' if cutout else 'DXT1')
+    m_res = write_dds(met, mp, 'DXT1')
+    res = {'diffuse': dp or (stem + '_d.dds'), 'normal': np_ or (stem + '_n.dds'), 'metal': mp or (stem + '_m.dds'),
+           'cutout': cutout, 'sizes': {'diffuse': [dw, dh], 'normal': [nw, nh], 'metal': [mw, mh]}}
+    if out_dir is None:
+        res['blobs'] = {stem + '_d.dds': d_res, stem + '_n.dds': n_res, stem + '_m.dds': m_res}
+    return res
 
 
 # ------------------------------------------------------------------ full asset export
+
+def export_asset_blobs(glb_path_or_bytes, name='asset', clips=None, prefix='', fps=30.0,
+                       travel='keep', max_texture=2048, drop_scale=True):
+    """Pure in-memory serverless export: .glb (path or bytes) -> ({filename: bytes}, manifest_dict)."""
+    model = gltf.load_glb(glb_path_or_bytes)
+    stem = (name or model.name or 'asset').replace(' ', '_')
+    skel_name = (stem + '.skeleton') if model.skeleton is not None else None
+    mesh_bytes, mesh_info = write_ogre_mesh(model, skel_name, None, material_name=stem)
+    blobs = {stem + '.mesh': mesh_bytes}
+    skel_info = None
+    clip_info = {}
+    scale_dropped = []
+    if skel_name is not None:
+        base = skeleton_bytes(model.skeleton)
+        raw_clips = gltf.read_clips(glb_path_or_bytes)
+        if raw_clips:
+            anims, clip_info, scale_dropped = _clips_to_ogre(
+                glb_path_or_bytes, model.skeleton, clips=clips, prefix=prefix, fps=fps, travel=travel, drop_scale=drop_scale)
+        else:
+            anims = []
+        sk_bytes = ke.write_skeleton_bytes(base, anims)
+        blobs[skel_name] = sk_bytes
+        skel_info = {'path': skel_name, 'bytes': len(sk_bytes), 'bones': len(model.skeleton), 'animations': len(anims)}
+    tex_info = export_textures(glb_path_or_bytes, None, stem, max_size=max_texture)
+    blobs.update(tex_info.pop('blobs', {}))
+    manifest = {
+        'format': 'pza.kenshi.asset', 'version': 1, 'name': stem,
+        'source_glb': stem + '.glb' if isinstance(glb_path_or_bytes, (bytes, bytearray, memoryview)) else os.path.basename(str(glb_path_or_bytes)),
+        'mesh': {'path': stem + '.mesh', 'vertices': len(model.verts), 'triangles': len(model.tris), **mesh_info},
+        'skeleton': skel_info,
+        'textures': tex_info,
+        'clips': clip_info,
+        'scale_keys_dropped': len(scale_dropped),
+    }
+    blobs[stem + '.asset.json'] = json.dumps(manifest, indent=1).encode('utf-8')
+    return blobs, manifest
+
 
 def export_asset(glb_path, out_dir, name=None, clips=None, prefix='', fps=30.0,
                  travel='keep', max_texture=2048, drop_scale=True, log=print):

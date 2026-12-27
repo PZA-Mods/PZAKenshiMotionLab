@@ -59,11 +59,20 @@ class Renderer:
         tri = P[T]                                                           # (t, 3, 3)
         fn = mx.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]))
         if shadow: self._shadow(img, zbuf, P, ground_y)
-        light = mx.norm(np.array([0.4, 0.9, 0.5]))
+        # 3-Point Studio Lighting (Warm Key + Cool Hemisphere Fill + Grazing Rim + Specular)
+        light_key = mx.norm(np.array([0.46, 0.85, 0.52]))
+        light_rim = mx.norm(np.array([-0.55, 0.42, -0.72]))
         eye = cam.basis()[0]
         view = mx.norm(eye - tri.mean(1))
         fn = np.where((np.einsum('ij,ij->i', fn, view) < 0)[:, None], -fn, fn)  # two-sided
-        lam = 0.35 + 0.65 * np.clip(fn @ light, 0, 1)
+        ndotl = np.clip(fn @ light_key, 0.0, 1.0)
+        ndotv = np.clip(np.einsum('ij,ij->i', fn, view), 0.0, 1.0)
+        hemi = 0.5 + 0.5 * fn[:, 1]
+        rim = ((1.0 - ndotv) ** 2.4) * np.clip(fn @ light_rim, 0.0, 1.0)
+        half_v = mx.norm(light_key[None, :] + view)
+        spec = (np.clip(np.einsum('ij,ij->i', fn, half_v), 0.0, 1.0) ** 24.0) * 0.14
+        lam = 0.24 + 0.16 * hemi + 0.66 * ndotl
+        rim_add = (rim * 0.16 + spec)[:, None] * np.array([[0.88, 0.93, 1.0]], dtype=np.float32)
         uv2, _ = cam.project(tri.reshape(-1, 3), s); uv2 = uv2.reshape(-1, 3, 2)
         L = np.max(np.linalg.norm(uv2 - np.roll(uv2, 1, axis=1), axis=2), axis=1)
         nsub = np.clip(np.ceil(L / 1.2).astype(int), 1, 24)
@@ -73,8 +82,8 @@ class Renderer:
             B = self._lattice(int(n))
             S = np.einsum('sk,tkc->tsc', B, tri[sel]).reshape(-1, 3)
             UV = np.einsum('sk,tkc->tsc', B, self.m.uvs[T[sel]]).reshape(-1, 2)
-            col = _sample_tex(self.m.texture, UV) * np.repeat(lam[sel], len(B))[:, None]
-            self._splat(img, zbuf, S, col, r=1)
+            col = _sample_tex(self.m.texture, UV) * np.repeat(lam[sel], len(B))[:, None] + np.repeat(rim_add[sel], len(B), axis=0)
+            self._splat(img, zbuf, S, np.clip(col, 0.0, 1.0), r=1)
         if overlay is not None: overlay(img, zbuf, lambda X: cam.project(X, s))
         im = Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8))
         return im.resize(cam.size, Image.LANCZOS) if s > 1 else im
@@ -145,3 +154,9 @@ def draw_bones(img, zbuf, proj, W, parents, color=(0.85, 0.1, 0.1), highlight=No
 def save_gif(frames, path, fps=30):
     frames[0].save(path, save_all=True, append_images=frames[1:], duration=int(round(1000 / fps)), loop=0,
                    optimize=False, disposal=2)
+
+
+def save_webp(frames, path, fps=15, quality=75):
+    """Save an inline animated WebP preview (compact for Nomad / browser chat review)."""
+    frames[0].save(path, format='WEBP', save_all=True, append_images=frames[1:],
+                   duration=int(round(1000 / max(fps, 1))), loop=0, quality=int(quality))

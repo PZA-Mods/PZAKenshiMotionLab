@@ -584,6 +584,98 @@ def refine_airborne_trajectory(q_init, tau_init, c_body, I_body, dt=1.0,
     return q_star, tau_star, report
 
 
+def detect_airborne_windows(clip, sk, height_margin=0.075, min_air_s=0.14):
+    """Automatically detect true airborne intervals [(start_s, end_s), ...] where all feet/toes
+    and body ground-support joints are clear of the floor for at least `min_air_s` seconds.
+    """
+    from . import footskate, reference
+
+    ts = np.asarray(clip.times, dtype=np.float64)
+    T = len(ts)
+    if T < 4:
+        return []
+    roles_map = reference.roles(sk)
+    foot_roles = [r for r in ('l_foot', 'r_foot', 'l_toe', 'r_toe') if r in roles_map]
+    if not foot_roles:
+        return []
+    body_ground_roles = [r for r in ('hips', 'l_knee', 'r_knee', 'l_hand', 'r_hand') if r in roles_map]
+
+    W_all = [footskate._fk_all(clip, sk, fi) for fi in range(T)]
+    foot_ys = {r: np.array([W_all[fi][roles_map[r]][1, 3] for fi in range(T)]) for r in foot_roles}
+    role_floor = {r: float(np.percentile(foot_ys[r], 5)) for r in foot_roles}
+    global_floor = min(role_floor.values())
+
+    is_air = np.ones(T, dtype=bool)
+    for r in foot_roles:
+        is_air &= foot_ys[r] > (role_floor[r] + float(height_margin))
+    for r in body_ground_roles:
+        by = np.array([W_all[fi][roles_map[r]][1, 3] for fi in range(T)])
+        is_air &= by > (global_floor + 0.14)
+
+    # Close 1-frame contact flickers
+    for t in range(1, T - 1):
+        if not is_air[t - 1] and not is_air[t + 1]:
+            is_air[t] = False
+
+    windows = []
+    t = 0
+    while t < T:
+        if is_air[t]:
+            i0 = t
+            while t < T and is_air[t]:
+                t += 1
+            dur = float(ts[t - 1] - ts[i0])
+            if (t - i0) >= 4 and dur >= float(min_air_s):
+                windows.append((round(float(ts[i0]), 4), round(float(ts[t - 1]), 4)))
+        else:
+            t += 1
+    return windows
+
+
+def refine_clip_airborne_auto(clip, sk, min_air_s=0.14, blend_frames=3, gravity=(0.0, -9.81, 0.0),
+                              known_gravity=True, lam_seg=0.005):
+    """Detect every true airborne window in `clip` and apply AMOR ballistic CoM + angular-momentum
+    refinement with cosine C1 boundary blending at takeoff and touchdown. Leaves grounded clips untouched.
+    """
+    windows = detect_airborne_windows(clip, sk, min_air_s=min_air_s)
+    if not windows:
+        return {'mode': 'auto', 'flights_refined': 0, 'windows': [], 'note': 'grounded clip (no airborne flights detected)'}
+
+    ts = np.asarray(clip.times, dtype=np.float64)
+    T = len(ts)
+    per_flight = []
+    for (t0, t1) in windows:
+        # Snapshot pre-AMOR tracks for cosine feathering at takeoff/landing boundaries
+        snap_tracks = {bi: {k: np.asarray(v, float).copy() for k, v in tr.items()} for bi, tr in clip.tracks.items()}
+        rep = refine_clip_airborne(clip, sk, t0, t1, gravity=gravity, known_gravity=known_gravity, lam_seg=lam_seg)
+        if 'root_bone' in rep and rep['root_bone'] in sk.names and blend_frames > 0:
+            ri = sk.names.index(rep['root_bone'])
+            i0 = int(np.searchsorted(ts, t0, side='left'))
+            i1 = int(np.searchsorted(ts, t1, side='right'))
+            bf = min(int(blend_frames), max(1, (i1 - i0) // 3))
+            old_r = snap_tracks.get(ri, {}).get('r')
+            old_t = snap_tracks.get(ri, {}).get('t')
+            new_r = clip.tracks[ri].get('r')
+            new_t = clip.tracks[ri].get('t')
+            for k in range(bf):
+                w = 0.5 - 0.5 * float(np.cos(np.pi * float(k + 1) / float(bf + 1)))
+                for idx in (i0 + k, i1 - 1 - k):
+                    if 0 <= idx < T:
+                        if old_t is not None and new_t is not None:
+                            new_t[idx] = (1.0 - w) * old_t[idx] + w * new_t[idx]
+                        if old_r is not None and new_r is not None:
+                            new_r[idx] = mx.q_slerp(old_r[idx], new_r[idx], w)
+            if new_r is not None:
+                clip.tracks[ri]['r'] = unroll_quaternions(new_r)
+        per_flight.append(rep)
+    return {
+        'mode': 'auto',
+        'flights_refined': len(per_flight),
+        'windows': [list(w) for w in windows],
+        'flights': per_flight,
+    }
+
+
 def refine_clip_airborne(clip, sk, air_start_s, air_end_s, gravity=(0.0, -9.81, 0.0),
                          known_gravity=True, lam_seg=0.005):
     """Refine the airborne interval [air_start_s, air_end_s] of a MotionLab Clip in-place.

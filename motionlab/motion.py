@@ -1012,7 +1012,7 @@ def _path_foot(drv, e, tip, p, duty, path, ground, roll, kn, pv, tv, feet):
 def standard_clips(drv, ground_wings='hidden'):
     H = drv.rig.height; reach = drv.reach
     hover_h = 0.55 * H
-    flap_hz = 7.5
+    flap_hz = 2.5 if drv.plan == 'bird' else 7.5  # 2.5 Hz * 1.2s = 3 exact cycles for seamless bird hover loop
     hidden = 0.0 if ground_wings == 'hidden' else 1.0
     gw = {'scale': hidden, 'spread': 0.0, 'flap': 0.0, 'twist': 0.0}
     def ax(a, deg): return mx.q_axis_angle(a, np.radians(deg))
@@ -1192,6 +1192,58 @@ def standard_clips(drv, ground_wings='hidden'):
                 'antenna_twitch': np.radians(-15) * wind + np.radians(10) * jab,
                 'feet': gait_feet(drv, 0.0, 0.0, 0.0, 1.0), 'wings': gw}
 
+    def claw_strike(t, T):
+        # pincered creatures (crab, scorpion / arachnid with pincers): rear claws wide & open, lunge & snap pincers inward
+        wind = smoothstep(t / 0.32) * (1 - smoothstep((t - 0.32) / 0.10))
+        snap = smoothstep((t - 0.32) / 0.10) * (1 - smoothstep((t - 0.62) / 0.42))
+        lunge = drv.reach_shift(min(0.06 * H, 0.35 * drv.stride_for(drv.stand_crouch + 0.5 * drv.crouch)),
+                                drv.stand_crouch + 0.5 * drv.crouch)
+        return {'root_offset': (0, -drv.stand_crouch - 0.5 * drv.crouch * snap, -0.4 * lunge * wind + lunge * snap),
+                'body_rot': mx.q_mul(ax(X, -7 * wind + 6 * snap), ax(Y, 8 * wind - 10 * snap)),
+                'head_rot': ax(X, -10 * wind + 14 * snap),
+                'arm_swing': {e['side']: 28 * wind - 44 * snap for e, _ in drv.arms},
+                'arm_spread': {e['side']: 24 * wind - 18 * snap for e, _ in drv.arms},
+                'forearm_bend': {e['side']: 12 * wind + 46 * snap for e, _ in drv.arms},
+                'feet': gait_feet(drv, 0.0, 0.0, 0.0, 1.0), 'wings': gw}
+
+    def swoop(t, T):
+        # winged predator aerial dive strike: climb & spread, sweep wings back into dive, snap talons/beak, pull up
+        climb = smoothstep(t / 0.28) * (1 - smoothstep((t - 0.28) / 0.12))
+        dive = smoothstep((t - 0.28) / 0.16) * (1 - smoothstep((t - 0.68) / 0.38))
+        f = 2 * np.pi * flap_hz * t
+        return {'root_offset': (0, hover_h + 0.18 * H * climb - 0.36 * H * dive, -0.08 * H * climb + 0.22 * H * dive),
+                'body_rot': ax(X, -16 * climb + 28 * dive),
+                'head_rot': ax(X, -8 * climb + 18 * dive),
+                'wings': {'scale': 1.0, 'spread': 1.0 - 0.35 * dive,
+                          'flap': np.radians(45) * np.sin(f) * (1.0 - 0.5 * dive) + np.radians(24) * dive,
+                          'twist': np.radians(20) * np.cos(f)},
+                'fold': 1.0 - 0.65 * dive}
+
+    def serpent_slither(amp_deg, wave_step, head_sway_deg):
+        n_abd = max(1, len(drv.abd))
+        def fn(t, T):
+            w = 2 * np.pi * (t / T)
+            # Traveling lateral S-wave propagating head -> tail, head counter-stabilized toward +Z
+            abd_r = [ax(Y, amp_deg * (0.65 + 0.55 * (k / max(n_abd - 1, 1))) * np.sin(w - wave_step * (k + 1)))
+                     for k in range(n_abd)]
+            body_yaw = 0.45 * amp_deg * np.sin(w)
+            return {'root_offset': (0.06 * H * np.sin(w), 0.0, 0.0),
+                    'body_rot': ax(Y, body_yaw),
+                    'head_rot': ax(Y, -0.82 * body_yaw + head_sway_deg * np.sin(w + 0.4)),
+                    'abdomen_rot': abd_r, 'wings': gw}
+        return fn
+
+    def serpent_strike(t, T):
+        n_abd = max(1, len(drv.abd))
+        coil = smoothstep(t / 0.34) * (1 - smoothstep((t - 0.34) / 0.08))
+        snap = smoothstep((t - 0.34) / 0.09) * (1 - smoothstep((t - 0.58) / 0.40))
+        abd_r = [ax(Y, ((-1) ** k) * (28 * coil - 6 * snap)) for k in range(n_abd)]
+        return {'root_offset': (0.0, 0.08 * H * coil + 0.04 * H * snap, -0.14 * H * coil + 0.28 * H * snap),
+                'body_rot': ax(X, -18 * coil + 12 * snap),
+                'head_rot': ax(X, 16 * coil + 24 * snap),
+                'jaw_open': 22 * coil + 32 * snap,
+                'abdomen_rot': abd_r, 'wings': gw}
+
     def front_free(feet):                                        # the front pair rises with the body (forelegs up)
         out = dict(feet); out['_stance'] = set(feet['_stance'])
         for e, ch in drv.legs:
@@ -1271,14 +1323,25 @@ def standard_clips(drv, ground_wings='hidden'):
                       vault=True, ymax=walk_ymax, slack=0.994)
         run = walker(run_stride, 0.6 * L, run_duty, 0.0, 9.0, 2, 0.0, arm_amp=62, fore=90, fore_amp=38, arm_bias=20,
                      vault=True, ymax=run_ymax, slack=0.98)
+    elif drv.plan == 'serpent' or not drv.legs:
+        L_body = max(H, float(np.ptp([w[2, 3] for w in drv._Wr])))
+        walk_T, walk_duty, walk_stride = 1.2, 0.5, 0.45 * L_body
+        run_T, run_duty, run_stride = 0.7, 0.5, 0.65 * L_body
+        walk = serpent_slither(22.0, 0.85, 3.0)
+        run = serpent_slither(32.0, 0.95, 4.0)
     else:
         walk_T, walk_duty = 1.0, 0.55; walk_stride = min(0.55 * reach, 0.8 * drv.max_stride)
         run_T, run_duty = 0.6, 0.45; run_stride = min(0.9 * reach, 0.85 * drv.stride_for(drv.run_crouch))
-        walk = walker(walk_stride, 0.10 * H, walk_duty, 0.008, 2.0, 5, drv.crouch)
-        run = walker(run_stride, 0.12 * H, run_duty, 0.012, 7.0, 3, drv.run_crouch)
-    gait = {'insect': 'alternating gait (tripod for six legs)', 'quadruped': 'trot (diagonal pairs)',
-            'biped': 'walk, arms swing', 'crab': 'alternating scuttling gait, claws sway',
+        claw_amp = 14.0 if (drv.plan in ('crab', 'arachnid') and drv.arms) else 0.0
+        claw_fore = 24.0 if claw_amp else 0.0
+        walk = walker(walk_stride, 0.10 * H, walk_duty, 0.008, 2.0, 5, drv.crouch, arm_amp=claw_amp, fore=claw_fore)
+        run = walker(run_stride, 0.12 * H, run_duty, 0.012, 7.0, 3, drv.run_crouch, arm_amp=claw_amp * 1.3, fore=claw_fore)
+    gait = {'insect': 'alternating gait (tripod for six legs)', 'arachnid': 'eight-leg alternating tetrapod gait',
+            'quadruped': 'trot (diagonal pairs)', 'biped': 'walk, arms swing',
+            'crab': 'alternating scuttling gait, claws sway', 'serpent': 'traveling lateral S-wave slither, head stabilized',
             'bird': 'bipedal walk, wings fold'}.get(drv.plan, 'alternating gait')
+    atk_fn = serpent_strike if (drv.plan == 'serpent' or not drv.legs) else bite
+    atk_note = 'coil back into S-bend, explosive forward strike and recover' if (drv.plan == 'serpent' or not drv.legs) else 'bite: rear back head up, lunge and snap the head down, recover'
     clips = [
         ClipDef('idle', 2.4, idle, True, 0.0, 'breathing, head looks around, feet planted'),
         ClipDef('walk', walk_T, walk, True, walk_stride / (walk_duty * walk_T), gait + ', feet planted in stance'),
@@ -1286,7 +1349,9 @@ def standard_clips(drv, ground_wings='hidden'):
         ClipDef('hover', 1.2, hover, True, 0.0, 'wingbeat %.1f Hz, legs folded, body bobs' % flap_hz),
         ClipDef('takeoff', 0.8, takeoff, False, 0.0, 'wings grow back in 0.25 s while the body lifts'),
         ClipDef('land', 0.8, land, False, 0.0, 'body comes down, wings shrink away in the last 0.25 s'),
-        ClipDef('attack', 1.0, bite, False, 0.0, 'bite: rear back head up, lunge and snap the head down, recover'),
+        ClipDef('swoop', 1.1, swoop, False, 0.0, 'aerial dive strike with wings swept back and talons extended'),
+        ClipDef('attack', 1.0, atk_fn, False, 0.0, atk_note),
+        ClipDef('claw_strike', 1.1, claw_strike, False, 0.0, 'claws open wide, lunge and snap pincers inward'),
         ClipDef('sting', 1.2, sting, False, 0.0, 'sting: wind-up, fast jab with the abdomen swung under and forward, recover'),
     ]
     if drv.plan == 'biped':                     # knockdowns and get-ups (motionlab/moves.py)
@@ -1298,9 +1363,11 @@ def standard_clips(drv, ground_wings='hidden'):
 
 
 def clip_fits(drv, name):
-    """Which clips make sense for this body: flight needs wings, the sting an insect abdomen, the bite a head on a
-    four-legged or many-legged body (people get idle, walk and run for now)."""
+    """Which clips make sense for this body: flight needs wings, the sting an insect/arachnid abdomen,
+    claw_strike pincered arms, swoop a winged bird, bite/strike non-bipeds."""
     if name in ('hover', 'takeoff', 'land'): return bool(drv.wings)
-    if name == 'sting': return drv.plan == 'insect' and bool(drv.abd)
+    if name == 'swoop': return drv.plan == 'bird' and bool(drv.wings)
+    if name == 'sting': return drv.plan in ('insect', 'arachnid') and bool(drv.abd)
+    if name == 'claw_strike': return drv.plan in ('crab', 'arachnid') and bool(drv.arms)
     if name == 'attack': return drv.plan != 'biped'
     return True

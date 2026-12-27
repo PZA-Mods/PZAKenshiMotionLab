@@ -120,8 +120,11 @@ def cmd_synthesize(a):
     except passes.SpecError as e: sys.exit('synthesize: %s' % e)
     if a.amor:
         from . import amor
-        t0, t1 = _parse_amor_window(a.amor, float(clip.times[-1]))
-        tel['amor'] = amor.refine_clip_airborne(clip, m.skeleton, t0, t1)
+        if str(a.amor).strip().lower() == 'auto':
+            tel['amor'] = amor.refine_clip_airborne_auto(clip, m.skeleton)
+        else:
+            t0, t1 = _parse_amor_window(a.amor, float(clip.times[-1]))
+            tel['amor'] = amor.refine_clip_airborne(clip, m.skeleton, t0, t1)
     if a.skinned_clearance:
         from . import skinned_retarget
         tel['skinned_clearance'] = skinned_retarget.refine_clip_skinned_clearance(
@@ -130,6 +133,9 @@ def cmd_synthesize(a):
     if a.footskate:
         from . import footskate
         tel['footskate'] = footskate.cleanup_footskate(clip, m.skeleton)
+    if getattr(a, 'balance', False):
+        from . import balance
+        tel['balance'] = balance.refine_clip_balance(clip, m.skeleton)
     if not a.no_anatomy_repair:
         from . import anatomy_critic
         tel['anatomy'] = anatomy_critic.repair_clip_recursive(clip, m.skeleton)
@@ -192,8 +198,11 @@ def cmd_refine(a):
     m, clip = _clip_from_glb(a.model, a.clip, fps=a.fps)
     report = {'clip': clip.name, 'frames': len(clip.times)}
     if a.amor:
-        t0, t1 = _parse_amor_window(a.amor, float(clip.times[-1]))
-        report['amor'] = amor.refine_clip_airborne(clip, m.skeleton, t0, t1)
+        if str(a.amor).strip().lower() == 'auto':
+            report['amor'] = amor.refine_clip_airborne_auto(clip, m.skeleton)
+        else:
+            t0, t1 = _parse_amor_window(a.amor, float(clip.times[-1]))
+            report['amor'] = amor.refine_clip_airborne(clip, m.skeleton, t0, t1)
     if a.skinned_clearance:
         report['skinned_clearance'] = skinned_retarget.refine_clip_skinned_clearance(
             clip, m, clearance_m=a.clearance_m
@@ -201,6 +210,9 @@ def cmd_refine(a):
     if a.footskate:
         from . import footskate
         report['footskate'] = footskate.cleanup_footskate(clip, m.skeleton)
+    if getattr(a, 'balance', False):
+        from . import balance
+        report['balance'] = balance.refine_clip_balance(clip, m.skeleton)
     if a.anatomy_repair:
         from . import anatomy_critic
         report['anatomy'] = anatomy_critic.repair_clip_recursive(clip, m.skeleton)
@@ -328,16 +340,82 @@ def cmd_interact(a):
         print('wrote', a.gif)
 
 
+def _parse_lead_edge_arg(val):
+    if not val:
+        return False
+    s = str(val).strip().lower()
+    if s in ('true', 'yes', 'on'):
+        return True
+    if ':' in s:
+        deg_s, since_s = s.split(':', 1)
+        return (float(deg_s), float(since_s))
+    return float(s)
+
+
 def cmd_auto(a):
     from . import auto
-    auto.run_auto(
-        a.input, a.out, name=a.name, race=a.race, mesh=a.mesh, skeleton=a.skeleton,
+    own_w = False
+    if a.own_weapon:
+        own_w = 'free' if a.own_weapon == 'free' else True
+    pace_cfg = {'kind': a.pace} if a.pace else None
+    le = _parse_lead_edge_arg(a.lead_edge)
+    kw = dict(
+        name=a.name, mesh=a.mesh, skeleton=a.skeleton,
         kenshi_dir=a.kenshi_dir, fps=a.fps, amor_window=a.amor, clearance_m=a.clearance_m,
         moving_cam=a.moving_cam, strict_conf=a.strict_conf, capture=a.capture, mirror=a.mirror,
-        make_gif=not a.no_gif, skip_footskate=a.no_footskate, skip_masked_spans=a.no_masked_spans,
+        make_gif=not (a.no_gif or a.cloud), skip_footskate=a.no_footskate, skip_masked_spans=a.no_masked_spans,
         weapon=a.weapon, blend_idle=a.blend_idle, idle_pose=a.idle_pose, loop=a.loop, grip=a.grip,
-        lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle, likeness=a.likeness, hinges=not a.no_hinges,
+        lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle,
+        own_weapon=own_w, pace=pace_cfg, lead_edge=le, likeness=a.likeness, hinges=not a.no_hinges,
+        apply_balance=a.balance, trim=a.trim, cloud_mode=a.cloud,
     )
+    if a.races:
+        auto.run_auto_batch(a.input, a.out, races=a.races, **kw)
+    else:
+        auto.run_auto(a.input, a.out, race=a.race, **kw)
+
+
+def cmd_choreograph(a):
+    from . import auto, combat_eval, gltf
+    rep = auto.run_auto(
+        a.spec, a.out, race=a.race, kenshi_dir=a.kenshi_dir, fps=a.fps,
+        weapon=a.weapon, apply_balance=a.balance, cloud_mode=not a.gif, make_gif=a.gif,
+    )
+    ch = rep.get('choreography') or {}
+    status = 'ALL GREEN' if ch.get('all_green') else ('%d ISSUE(S)' % ch.get('issue_count', 0))
+    print('[motionlab choreograph] %s (%s)' % (ch.get('move', a.spec), status))
+    for line in ch.get('prescriptions', []):
+        print('  -', line)
+    tech = rep.get('combat_technique') or {}
+    if tech.get('cat'):
+        print('  technique: %s %s, hit=%.2fs (%.3f), reach=%.2fm, speed=%.1f m/s' % (
+            tech['cat'], tech.get('direction_name', ''), tech.get('hit_time_s', 0),
+            tech.get('hit', 0), tech.get('reach', 0), tech.get('peak_speed_m_s', 0)))
+
+
+def cmd_package(a):
+    from . import modpack
+    races = [r.strip() for r in a.races.split(',') if r.strip()] if a.races else ('human_male', 'human_female')
+    engines = [e.strip() for e in a.engines.split(',') if e.strip()] if a.engines else ()
+    res = modpack.package_playable_mod(
+        a.input, out_dir=a.out, mod_name=a.mod_name, kind=a.kind, weapon_kind=a.weapon_kind,
+        is_heavy=a.heavy, is_dodge=a.dodge, races=races, kenshi_dir=a.kenshi_dir,
+        engine_presets=engines, make_zip=a.zip,
+    )
+    print('packaged %s (%s, %d files, %.1f KB) -> %s' % (
+        res['mod_name'], res['mode'], len(res['files']), res['total_bytes'] / 1024.0, res['mod_dir']))
+
+
+def cmd_engine_export(a):
+    from . import engine_export
+    rep = engine_export.export_engine_glb(a.model, out_path=a.out, preset=a.preset)
+    print('wrote %s (preset=%s, %.1f KB, renamed %d bones, clips=%s)' % (
+        a.out, rep['preset'], rep['bytes'] / 1024.0, rep['renamed_count'], ', '.join(rep['clips']) or 'none'))
+
+
+def cmd_serve(a):
+    from . import web_studio
+    web_studio.serve_studio(port=a.port, glb_path=a.glb, compare_glb_path=a.compare, host=a.host)
 
 
 def cmd_likeness(a):
@@ -377,7 +455,7 @@ def main(argv=None):
     r.add_argument('model'); r.add_argument('-o', '--out', required=True)
     r.add_argument('--skeleton', help='.skeleton for a .mesh (default: the one it links, if next to it)')
     r.add_argument('--name')
-    r.add_argument('--plan', default='insect', choices=['insect', 'quadruped', 'biped', 'crab', 'bird', 'auto'])
+    r.add_argument('--plan', default='insect', choices=['insect', 'arachnid', 'quadruped', 'biped', 'crab', 'serpent', 'bird', 'auto'])
     r.add_argument('--landmarks', help='edited <name>.landmarks.json from an earlier run')
     r.add_argument('--leg-bones', type=int, default=4); r.add_argument('--wing-bones', type=int, default=2)
     r.add_argument('--antenna-bones', type=int, default=2); r.add_argument('--abdomen-bones', type=int, default=3)
@@ -450,6 +528,8 @@ def main(argv=None):
                     help='surface clearance margin in metres for --skinned-clearance (default 0.035)')
     sy.add_argument('--footskate', action='store_true',
                     help='apply Kovar et al. (2002) 5-phase analytical footskate cleanup')
+    sy.add_argument('--balance', action='store_true',
+                    help='apply Cascadeur-style grounded ZMP balance & weight-shift solver')
     sy.add_argument('--no-anatomy-repair', action='store_true', dest='no_anatomy_repair',
                     help='disable automatic Layer 2 recursive anatomy critic & wrist/elbow repair')
 
@@ -461,6 +541,8 @@ def main(argv=None):
     rf.add_argument('--clearance-m', type=float, default=0.035, dest='clearance_m')
     rf.add_argument('--footskate', action='store_true',
                     help='apply Kovar et al. (2002) 5-phase analytical footskate cleanup')
+    rf.add_argument('--balance', action='store_true',
+                    help='apply Cascadeur-style grounded ZMP balance & weight-shift solver')
     rf.add_argument('--anatomy-repair', action='store_true', dest='anatomy_repair',
                     help='run Layer 2 recursive anatomy critic & wrist/elbow repair')
     rf.add_argument('--hinges', action='store_true',
@@ -510,8 +592,22 @@ def main(argv=None):
                     help='apply wrist alignment preset (+ 2-bone off-hand hilt IK lock for 2h)')
     au.add_argument('--two-hands', choices=('source', 'always'), default='source', dest='two_hands',
                     help='with --grip 2h: "source" (default) keeps the left hand on the handle only where the move has it near; "always" makes a one-handed move two-handed by turning chest, shoulder and weapon a little')
-    au.add_argument('--handle', choices=('sword', 'pole'),
-                    help='for --two-hands always: left hand behind the right one (sword, default) or half a metre ahead of it (pole; default with --weapon polearm)')
+    au.add_argument('--handle', choices=('sword', 'pole', 'source'),
+                    help='for --two-hands always: left hand behind the right one (sword, default), half a metre ahead (pole), or measured from source')
+    au.add_argument('--own-weapon', choices=('yes', 'free'), dest='own_weapon',
+                    help='follow the source clip own weapon bone orientation ("free" for blunt weapons with no cutting edge)')
+    au.add_argument('--pace', choices=('katana', 'sabre', 'hacker', 'blunt', 'heavy', 'polearm'),
+                    help='retime attack onto Kenshi game clock with weapon weight & hit-stop feel')
+    au.add_argument('--lead-edge', dest='lead_edge',
+                    help='roll handle so cutting edge leads ("yes", max degrees e.g. "75", or "DEG:SINCE_S" e.g. "90:0.35")')
+    au.add_argument('--balance', action='store_true',
+                    help='apply Cascadeur-style grounded ZMP balance & weight-shift refinement')
+    au.add_argument('--trim', metavar='START:END',
+                    help='slice clip to START:END seconds before refinement')
+    au.add_argument('--races',
+                    help='batch-bake across multiple Kenshi races ("all" or comma list e.g. "human_male,shek_male,skeleton")')
+    au.add_argument('--cloud', action='store_true',
+                    help='fast serverless cloud mode: skips full-frame CPU GIF and emits fast 6-frame contact_sheet.png + WebGL .glb')
     au.add_argument('--lock-stance-legs', action='store_true', dest='lock_stance_legs',
                     help='stabilize lower-body leg joints to a planted standing stance (for upper-body idles)')
 
@@ -557,11 +653,47 @@ def main(argv=None):
     hr.add_argument('--kenshi-dir', dest='kenshi_dir')
     hr.add_argument('--preview', help='optional 3-angle close-up preview PNG path')
 
+    ch = sub.add_parser('choreograph', help='closed-loop agentic fight choreographer: synthesize .move.json + beat-by-beat physical diagnostics')
+    ch.add_argument('spec', help='input .move.json combat/flight sheet')
+    ch.add_argument('-o', '--out', required=True, help='output folder')
+    ch.add_argument('--race', default='human_male', choices=tuple(sorted(('human_male', 'human_female', 'shek_male', 'shek_female', 'hive_worker', 'skeleton'))))
+    ch.add_argument('--weapon', default='katana')
+    ch.add_argument('--fps', type=int, default=30)
+    ch.add_argument('--balance', action='store_true', default=True)
+    ch.add_argument('--gif', action='store_true')
+    ch.add_argument('--kenshi-dir', dest='kenshi_dir')
+
+    pk = sub.add_parser('package', help='package a rigged .glb into a ready-to-enable Kenshi + Meitou mod folder (.mod + meitou.json + assets)')
+    pk.add_argument('input', help='rigged .glb with combat clips, creature rig, or LEAF hair')
+    pk.add_argument('-o', '--out', required=True, help='parent output folder')
+    pk.add_argument('--mod-name', default='PZACustomMoves', dest='mod_name')
+    pk.add_argument('--kind', default='auto', choices=('auto', 'combat', 'asset'))
+    pk.add_argument('--weapon-kind', default='katana', dest='weapon_kind')
+    pk.add_argument('--heavy', action='store_true')
+    pk.add_argument('--dodge', action='store_true')
+    pk.add_argument('--races', default='human_male,human_female')
+    pk.add_argument('--engines', help='optional comma list of extra engine .glb presets: godot,unity_humanoid,ue5_mannequin')
+    pk.add_argument('--zip', action='store_true', help='also write <ModName>.zip')
+    pk.add_argument('--kenshi-dir', dest='kenshi_dir')
+
+    ee = sub.add_parser('engine-export', help='export a rigged MotionLab .glb to Godot 4, Unity Humanoid, or UE5 Mannequin conventions')
+    ee.add_argument('model', help='input rigged .glb')
+    ee.add_argument('-o', '--out', required=True, help='output .glb path')
+    ee.add_argument('--preset', default='godot', choices=('godot', 'unity_humanoid', 'ue5_mannequin', 'kenshi'))
+
+    sv = sub.add_parser('serve', help='launch live interactive WebGL2 3D MotionLab Studio in your browser')
+    sv.add_argument('--port', type=int, default=8765)
+    sv.add_argument('--host', default='127.0.0.1')
+    sv.add_argument('--glb', help='optional initial .glb to display')
+    sv.add_argument('--compare', help='optional A/B Ghost reference .glb')
+
     a = ap.parse_args(argv)
     {'rig': cmd_rig, 'export': cmd_export, 'decimate': cmd_decimate, 'sequence': cmd_sequence,
      'view': cmd_view, 'info': cmd_info, 'studio': cmd_studio, 'analyze': cmd_analyze,
      'synthesize': cmd_synthesize, 'refine': cmd_refine, 'retarget': cmd_retarget,
-     'interact': cmd_interact, 'auto': cmd_auto, 'likeness': cmd_likeness, 'refit': cmd_refit, 'hair': cmd_hair}[a.cmd](a)
+     'interact': cmd_interact, 'auto': cmd_auto, 'likeness': cmd_likeness, 'refit': cmd_refit,
+     'hair': cmd_hair, 'choreograph': cmd_choreograph, 'package': cmd_package,
+     'engine-export': cmd_engine_export, 'serve': cmd_serve}[a.cmd](a)
 
 
 if __name__ == '__main__':

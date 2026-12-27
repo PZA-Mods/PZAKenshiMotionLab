@@ -14,9 +14,9 @@ def _sub_arrays(g):
     pos = nrm = uv = None
     for el in g['elements']:
         src, typ, sem, off, idx = el
-        if sem == 1 and pos is None: pos = np.array([mesh_read.element(g, i, el)[:3] for i in range(n)], float)
-        elif sem == 4 and nrm is None: nrm = np.array([mesh_read.element(g, i, el)[:3] for i in range(n)], float)
-        elif sem == 7 and uv is None and idx == 0: uv = np.array([mesh_read.element(g, i, el)[:2] for i in range(n)], float)
+        if sem == 1 and pos is None: pos = mesh_read.element_array(g, el)[:, :3]
+        elif sem == 4 and nrm is None: nrm = mesh_read.element_array(g, el)[:, :3]
+        elif sem == 7 and uv is None and idx == 0: uv = mesh_read.element_array(g, el)[:, :2]
     if pos is None: raise ValueError('submesh has no positions')
     if nrm is None: nrm = np.tile([0, 1, 0], (n, 1)).astype(float)
     if uv is None: uv = np.zeros((n, 2))
@@ -35,7 +35,8 @@ def _triangles(idx, op):
     return np.zeros((0, 3), np.int64)
 
 
-def load_mesh(path, skeleton_path=None, units_per_metre=KENSHI_UNITS_PER_METRE):
+def load_mesh(path, skeleton_path=None, units_per_metre=KENSHI_UNITS_PER_METRE, name=None):
+    is_blob = isinstance(path, (bytes, bytearray, memoryview)) or hasattr(path, 'read')
     m = mesh_read.read(path)
     P, N, UV, T, parts, BW = [], [], [], [], [], []
     base = 0; shared_done = False
@@ -58,25 +59,25 @@ def load_mesh(path, skeleton_path=None, units_per_metre=KENSHI_UNITS_PER_METRE):
         for vi, bone, w in s['bones']: BW.append((vi + base, bone, w))
         P.append(pos); N.append(nrm); UV.append(uv); base += len(pos)
     mo = Model()
-    mo.name = os.path.splitext(os.path.basename(path))[0]
+    mo.name = name or ('mesh' if is_blob else os.path.splitext(os.path.basename(str(path)))[0])
     k = 1.0 / units_per_metre
     mo.verts = np.concatenate(P) * k; mo.normals = mx.norm(np.concatenate(N)); mo.uvs = np.concatenate(UV); mo.tris = np.concatenate(T)
-    mo.parts = parts; mo.source = {'kind': 'ogre', 'path': path, 'units_per_metre': units_per_metre}
+    mo.parts = parts; mo.source = {'kind': 'ogre', 'path': None if is_blob else path, 'units_per_metre': units_per_metre}
     sp = skeleton_path
-    if sp is None and m.get('skeleton'):
-        cand = os.path.join(os.path.dirname(path), os.path.basename(m['skeleton']))
+    if sp is None and not is_blob and m.get('skeleton'):
+        cand = os.path.join(os.path.dirname(str(path)), os.path.basename(m['skeleton']))
         sp = cand if os.path.exists(cand) else None
-    if sp is None:                                      # older meshes: the link is not always read; try <name>.skeleton
-        cand = os.path.splitext(path)[0] + '.skeleton'
+    if sp is None and not is_blob:                      # older meshes: the link is not always read; try <name>.skeleton
+        cand = os.path.splitext(str(path))[0] + '.skeleton'
         sp = cand if os.path.exists(cand) else None
-    if sp and BW:
+    if sp is not None and BW:
         ver, bones, parents, anims = skeleton_read.read(sp)
         handles = sorted(bones)
         hidx = {h: i for i, h in enumerate(handles)}
         sk = Skeleton()
         for h in handles:
-            name, pos, qxyzw, sc = bones[h]          # Ogre files store quaternions x, y, z, w (Ogre's order)
-            sk.names.append(name); sk.parents.append(hidx[parents[h]] if h in parents else -1)
+            bname, pos, qxyzw, sc = bones[h]          # Ogre files store quaternions x, y, z, w (Ogre's order)
+            sk.names.append(bname); sk.parents.append(hidx[parents[h]] if h in parents else -1)
             sk.rest_t.append(np.array(pos, float) * k); sk.rest_q.append(mx.norm(np.array(qxyzw, float))); sk.rest_s.append(np.array(sc, float))
         nv = len(mo.verts)
         J = np.zeros((nv, 4), np.int64); Wt = np.zeros((nv, 4))
@@ -87,5 +88,5 @@ def load_mesh(path, skeleton_path=None, units_per_metre=KENSHI_UNITS_PER_METRE):
         s_ = Wt.sum(1, keepdims=True); Wt = np.where(s_ > 0, Wt / np.maximum(s_, 1e-12), 0)
         mo.skeleton, mo.joints, mo.weights = sk, J, Wt
         mo.ogre_animations = [a[0] for a in anims]
-        mo.skeleton_file = sp
+        mo.skeleton_file = None if isinstance(sp, (bytes, bytearray, memoryview)) or hasattr(sp, 'read') else sp
     return mo

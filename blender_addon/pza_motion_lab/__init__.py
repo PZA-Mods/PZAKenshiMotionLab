@@ -12,11 +12,11 @@ import json, os, tempfile
 import bpy
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty, PointerProperty
 
-bl_info = {"name": "PZA's Kenshi Motion Lab", "author": "PZA", "version": (0, 1, 0), "blender": (4, 2, 0),
+bl_info = {"name": "PZA's Kenshi Motion Lab", "author": "PZA", "version": (0, 4, 0), "blender": (4, 2, 0),
            "location": "3D View > Sidebar > Motion Lab", "category": "Animation",
-           "description": "Auto-rig a model and animate it from code, for Kenshi"}
+           "description": "Auto-rig creatures & characters, synthesize combat sheets, AutoPhysics refine, and export playable Kenshi/Meitou mods"}
 
-CLIPS = ('idle', 'walk', 'run', 'hover', 'takeoff', 'land', 'attack', 'sting',
+CLIPS = ('idle', 'walk', 'run', 'hover', 'takeoff', 'land', 'swoop', 'attack', 'claw_strike', 'sting',
          'knockdown_back', 'knockdown_front', 'getup_back', 'getup_front', 'roll_forward', 'roll_dive',
          'jump_up', 'jump_forward', 'jump_down', 'land_soft', 'land_hard', 'jump_walk', 'jump_run', 'hip_thrust')
 MARKERS = 'Motion Lab markers'
@@ -47,6 +47,25 @@ class MotionLabSettings(bpy.types.PropertyGroup):
     own_rig: EnumProperty(name='Rig', items=[
         ('auto', 'Keep its own rig if known', "Kenshi's Bip01 rigs (humans, animals) and Motion Lab rigs keep their skeleton and skin; others are auto-rigged"),
         ('no', 'Always auto-rig', 'Build a new skeleton from the mesh shape even if it has one')], default='auto')
+    plan: EnumProperty(name='Body plan', items=[
+        ('auto', 'Auto-detect', 'Classify creature topology automatically from mesh shape'),
+        ('insect', 'Insect (6 legs + wings)', 'Six-legged tripod gait, wings, antennae and stinger'),
+        ('arachnid', 'Arachnid (8 legs / scorpion)', 'Eight-legged tetrapod gait with pincers/fangs and stinger'),
+        ('quadruped', 'Quadruped (4 legs)', 'Four-legged diagonal trot and bite'),
+        ('biped', 'Biped (upright humanoid)', 'Upright legs, arm swing, jumps, rolls and knockdowns'),
+        ('crab', 'Crab / Crustacean', 'Scuttling legs plus articulated attacking pincer claws'),
+        ('serpent', 'Serpent / Wyrm', 'Limbless multi-segment traveling S-wave slither and coil strike'),
+        ('bird', 'Bird / Winged Beast', 'Bipedal walk, 2.5 Hz feathered wingbeat and aerial swoop')], default='auto')
+    budget: EnumProperty(name='Polygon budget', items=[
+        ('none', 'Keep original triangles', 'Do not decimate before rigging'),
+        ('creature', 'Creature (6,000 tris)', 'Measured Kenshi creature triangle budget'),
+        ('large', 'Large Creature (12,000 tris)', 'Large Kenshi creature budget'),
+        ('gear', 'Gear / Armour (3,500 tris)', 'Kenshi armour/garment budget'),
+        ('weapon', 'Weapon (1,200 tris)', 'Kenshi weapon mesh budget')], default='none')
+    spec_file: StringProperty(name='Combat sheet (.move.json)', subtype='FILE_PATH', default='',
+                              description='Optional .move.json combat/flight sheet to synthesize onto a biped rig')
+    mod_name: StringProperty(name='Mod folder name', default='PZAMotionMod',
+                             description='Folder and .mod name for direct Kenshi/Meitou playable mod export')
     ref_dir: StringProperty(name='Reference clips', subtype='DIR_PATH', default='',
                             description='A folder of skeleton-only reference clips (.glb, e.g. converted Mixamo downloads): '
                                         'each is retargeted onto a person rig as clip ref_<file name>. Use only files you may use')
@@ -157,7 +176,8 @@ def _run(context, src_glb, name, landmarks=None):
     s = context.scene.motion_lab
     clips = [c for c in CLIPS if getattr(s, 'clip_' + c)]
     log = []
-    r = _ml().rig_file(src_glb, _out_dir(s), log=log.append, name=name, landmarks=landmarks, leg_bones=s.leg_bones,
+    r = _ml().rig_file(src_glb, _out_dir(s), log=log.append, name=name, plan=s.plan,
+                       budget=(None if s.budget == 'none' else s.budget), landmarks=landmarks, leg_bones=s.leg_bones,
                        wing_bones=s.wing_bones, antenna_bones=s.antenna_bones, abdomen_bones=s.abdomen_bones,
                        ground_wings=s.ground_wings, clips=','.join(clips), fps=s.fps, gifs=False, png=False,
                        own_rig=s.own_rig, references=_references(s))
@@ -335,15 +355,41 @@ class MOTIONLAB_OT_report(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class MOTIONLAB_OT_export_kenshi(bpy.types.Operator):
+    bl_idname = 'motionlab.export_kenshi'
+    bl_label = 'Export Playable Kenshi/Meitou Mod'
+    bl_description = 'Directly export .mesh + .skeleton + .dds + .mod + meitou.json (no external add-on needed)'
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        arm = _active_armature(context)
+        if arm is None:
+            self.report({'ERROR'}, 'rig a model first'); return {'CANCELLED'}
+        s = context.scene.motion_lab
+        out_root = _out_dir(s)
+        rigged_glb = os.path.join(out_root, _base_name(arm) + '_rigged.glb')
+        if not os.path.isfile(rigged_glb):
+            self.report({'ERROR'}, 'rigged .glb not found (%s): rig the model again' % rigged_glb); return {'CANCELLED'}
+        try:
+            from .motionlab import modpack
+            res = modpack.package_playable_mod(rigged_glb, out_dir=out_root, mod_name=s.mod_name, kind='asset', make_zip=True)
+        except Exception as ex:
+            self.report({'ERROR'}, 'Motion Lab export: %s' % ex); return {'CANCELLED'}
+        self.report({'INFO'}, 'Exported playable mod %s (%d files) -> %s' % (res['mod_name'], len(res['files']), res['mod_dir']))
+        return {'FINISHED'}
+
+
 class MOTIONLAB_PT_panel(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'; bl_region_type = 'UI'; bl_category = 'Motion Lab'
     bl_label = "PZA's Kenshi Motion Lab"
 
     def draw(self, context):
         s = context.scene.motion_lab; L = self.layout
-        box = L.box(); box.label(text='1. Rig', icon='ARMATURE_DATA')
+        box = L.box(); box.label(text='1. Rig & AutoPhysics', icon='ARMATURE_DATA')
         o = context.active_object
         box.label(text='Model: %s' % (o.name if o and o.type == 'MESH' else 'select a mesh'))
+        box.prop(s, 'plan')
+        box.prop(s, 'budget')
         box.operator('motionlab.rig', icon='PLAY')
         box.prop(s, 'show_options', icon='TRIA_DOWN' if s.show_options else 'TRIA_RIGHT')
         if s.show_options:
@@ -364,13 +410,13 @@ class MOTIONLAB_PT_panel(bpy.types.Panel):
         box = L.box(); box.label(text='3. Fix a limb', icon='EMPTY_DATA')
         box.operator('motionlab.markers', icon='SPHERE')
         box.operator('motionlab.rebuild', icon='FILE_REFRESH')
-        box = L.box(); box.label(text='4. Kenshi', icon='EXPORT')
-        box.label(text='Export with the Kenshi IO add-on')
-        box.label(text='(the report checks bones / weights)')
+        box = L.box(); box.label(text='4. Direct Kenshi / Meitou Mod', icon='EXPORT')
+        box.prop(s, 'mod_name')
+        box.operator('motionlab.export_kenshi', icon='PACKAGE')
 
 
 classes = (MotionLabSettings, MOTIONLAB_OT_rig, MOTIONLAB_OT_play, MOTIONLAB_OT_markers, MOTIONLAB_OT_rebuild,
-           MOTIONLAB_OT_report, MOTIONLAB_PT_panel)
+           MOTIONLAB_OT_report, MOTIONLAB_OT_export_kenshi, MOTIONLAB_PT_panel)
 
 
 def register():

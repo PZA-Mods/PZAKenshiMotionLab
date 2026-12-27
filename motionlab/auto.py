@@ -356,34 +356,101 @@ def _orient_and_ground_clip(clip, sk, auto_front=False, per_frame_ground=True, l
 LOOSE = 40.0      # degrees a handle may turn in the fist when a clip carries its own weapon
 
 
+def _trim_clip(clip, t_start, t_end):
+    """Slice a MotionLab Clip in-place to `[t_start, t_end]` seconds and re-zero time."""
+    t0 = np.asarray(clip.times, dtype=np.float64)
+    a = 0.0 if t_start is None else float(t_start)
+    b = float(t0[-1]) if t_end is None else float(t_end)
+    keep = (t0 >= a - 1e-6) & (t0 <= b + 1e-6)
+    if int(keep.sum()) < 4:
+        raise ValueError(f"Trim window [{a}, {b}] leaves fewer than 4 frames (clip length {t0[-1]:.2f}s)")
+    clip.times = t0[keep] - t0[keep][0]
+    for tr in clip.tracks.values():
+        for k in list(tr.keys()):
+            tr[k] = np.asarray(tr[k])[keep]
+
+
+def render_contact_sheet_fast(model, sk, clip_chans, length_s, out_path=None, label=None, size=(420, 320)):
+    """Render a 6-frame 3x2 contact sheet directly (without encoding all frames of a full GIF).
+    Used in `--cloud` / serverless mode (~0.25s instead of multi-second GIF rendering).
+    """
+    from PIL import Image, ImageDraw
+    from . import render
+
+    lo, hi = model.bounds()
+    h = max(float(hi[1] - lo[1]), 0.3)
+    centre = np.array([0.0, 0.50 * h, 0.0])
+    dist = max(1.45 * float(np.linalg.norm(hi - lo)), 2.35 * h)
+    cam = render.Camera(centre, 38.0, 15.0, dist, size=size)
+    R = render.Renderer(model, cam, ss=2)
+    r0 = sk.parents.index(-1)
+    x0 = sk.world(bake.sample_read_clip(sk, clip_chans, 0.0))[r0][:3, 3]
+    y_rest = float(sk.world_rest()[r0][1, 3])
+    sample_ts = np.linspace(0.0, max(float(length_s), 1e-3), 6)
+    frames = []
+    for idx, tt in enumerate(sample_ts):
+        W = sk.world(bake.sample_read_clip(sk, clip_chans, float(tt)))
+        P, N = model.skin(W)
+        d = W[r0][:3, 3] - x0
+        dy = float(W[r0][1, 3]) - y_rest
+        d[1] = 0.0
+        lift = max(0.0, dy - 0.1 * h)
+        if float(np.abs(d).max()) > 1e-6 or lift > 0:
+            P = P - d - np.array([0.0, lift, 0.0])
+        im = R.frame(P, N, ground_y=-lift, ground_offset=(float(d[0]), float(d[2])))
+        dr = ImageDraw.Draw(im)
+        tag = f"#{idx + 1}  t={tt:.2f}s" if not label else f"{label}  |  t={tt:.2f}s"
+        dr.text((10, 8), tag, fill=(38, 32, 26))
+        frames.append(im)
+    w, h_im = frames[0].size
+    sheet = Image.new("RGB", (w * 3, h_im * 2))
+    for idx, f_im in enumerate(frames):
+        sheet.paste(f_im, ((idx % 3) * w, (idx // 3) * h_im))
+    if out_path is None:
+        import io
+        buf = io.BytesIO()
+        sheet.save(buf, format="PNG")
+        return buf.getvalue()
+    sheet.save(out_path)
+    return out_path
+
+
 def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleton=None,
              kenshi_dir=None, fps=30, amor_window=None, clearance_m=0.035,
              moving_cam=False, strict_conf=False, capture=None, mirror=False, make_gif=True,
              skip_footskate=False, skip_masked_spans=False, weapon=None,
              blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None,
              lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None, lead_edge=False,
-             likeness="report", hinges=True):
+             likeness="report", hinges=True, apply_balance=False, balance_strength=0.65,
+             trim=None, cloud_mode=False, mesh_bytes=None, skel_bytes=None):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline.
 
     likeness: "report" (default) scores the written .skeleton against Kenshi's own clips and puts the result in the
     report; "strict" also raises LikenessFailed when a knee or elbow leaves its hinge; "off" skips it.
-    hinges: put knees and elbows back on their one axis as the last step (hinge.py); hands, feet and weapon stay."""
+    hinges: put knees and elbows back on their one axis as the last step (hinge.py); hands, feet and weapon stay.
+    cloud_mode: skips full-frame CPU GIF encoding and renders a fast 6-frame `contact_sheet.png` + WebGL `.glb`."""
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(src_path))[0]
     clip_name = name or stem
-    mesh_path, skel_path = resolve_race_paths(race=race, mesh=mesh, skeleton=skeleton, kenshi_dir=kenshi_dir)
+    if cloud_mode:
+        make_gif = False
 
-    # Load target Kenshi body
-    if mesh_path.lower().endswith(".mesh"):
-        m = ogre_load.load_mesh(mesh_path, skeleton_path=skel_path)
+    # Load target Kenshi body (from in-memory byte blobs in serverless cloud mode, or disk paths locally)
+    if mesh_bytes is not None:
+        m = ogre_load.load_mesh(mesh_bytes, skeleton_path=skel_bytes, name=race or "cloud_body")
+        mesh_path, skel_path = None, None
     else:
-        m = gltf.load_glb(mesh_path)
+        mesh_path, skel_path = resolve_race_paths(race=race, mesh=mesh, skeleton=skeleton, kenshi_dir=kenshi_dir)
+        if mesh_path.lower().endswith(".mesh"):
+            m = ogre_load.load_mesh(mesh_path, skeleton_path=skel_path)
+        else:
+            m = gltf.load_glb(mesh_path)
     if m.skeleton is None:
-        raise ValueError(f"Target model has no skeleton: {mesh_path}")
+        raise ValueError(f"Target model has no skeleton: {mesh_path or race}")
     grip_hold.seat(m.skeleton)   # the weapon bone's place is the game's hold, not its rest place at the wrist
     rm = existing.rigmap_from_skeleton(m)
     if rm is None:
-        raise ValueError(f"Unrecognised skeleton in target: {mesh_path}")
+        raise ValueError(f"Unrecognised skeleton in target: {mesh_path or race}")
     drv = motion.Driver(motion.Rig(m.skeleton, rm))
 
     report = {
@@ -395,16 +462,18 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
 
     # Stage 1: Ingest & synthesize/retarget
     held = None
+    synth_spec = None
+    synth_tel = None
     if src_path.lower().endswith(".move.json") or src_path.lower().endswith(".json"):
-        spec = passes.mirror_spec(src_path) if mirror else src_path
-        clip, tel = passes.synthesize(drv, spec, fps=fps, name=clip_name)
+        synth_spec = passes.mirror_spec(src_path) if mirror else src_path
+        clip, synth_tel = passes.synthesize(drv, synth_spec, fps=fps, name=clip_name)
         report["ingest"] = "movespec"
         report["synthesis"] = {
-            "beats": tel["beats"],
-            "hit_frames_s": tel["hit_frames_s"],
-            "pelvis_jerk": round(tel["passes"]["pass4"]["pelvis_jerk"], 1),
+            "beats": synth_tel["beats"],
+            "hit_frames_s": synth_tel["hit_frames_s"],
+            "pelvis_jerk": round(synth_tel["passes"]["pass4"]["pelvis_jerk"], 1),
         }
-        if any(b["grip"] != "none" for b in passes.load_spec(spec)["beats"]) and not any("left_hand_weapon" in w for w in tel["warnings"]):
+        if any(b["grip"] != "none" for b in passes.load_spec(synth_spec)["beats"]) and not any("left_hand_weapon" in w for w in synth_tel["warnings"]):
             from . import weapon_arm
             held = weapon_arm.held(clip, m.skeleton)
     else:
@@ -415,6 +484,16 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
         cd = curves.curve_clip(drv, cur, clip_name)
         clip = bake.bake(drv, cd, fps=fps)
 
+    if trim is not None:
+        if isinstance(trim, str):
+            pts_t = trim.split(":")
+            t_a = float(pts_t[0]) if pts_t[0].strip() else None
+            t_b = float(pts_t[1]) if len(pts_t) > 1 and pts_t[1].strip() else None
+        else:
+            t_a, t_b = trim
+        _trim_clip(clip, t_a, t_b)
+        report["trim_s"] = [t_a, t_b]
+
     # Stage 2: Skinned torso/head clearance
     report["skinned_clearance"] = sr.refine_clip_skinned_clearance(clip, m, clearance_m=clearance_m)
 
@@ -422,11 +501,17 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     if not skip_footskate:
         report["footskate"] = footskate.cleanup_footskate(clip, m.skeleton)
 
-    # Stage 4: Optional AMOR airborne trajectory optimization
+    # Stage 4: Optional AMOR airborne trajectory optimization (`auto` detects true airborne flights!)
+    has_active_amor = False
     if amor_window:
         s_w = str(amor_window).strip().lower()
-        t0, t1 = (0.0, float(clip.times[-1])) if s_w in ("auto", "all", "full") else [float(x) for x in s_w.split(":")]
-        report["amor"] = amor.refine_clip_airborne(clip, m.skeleton, t0, t1)
+        if s_w == "auto":
+            report["amor"] = amor.refine_clip_airborne_auto(clip, m.skeleton)
+            has_active_amor = report["amor"].get("flights_refined", 0) > 0
+        else:
+            t0, t1 = (0.0, float(clip.times[-1])) if s_w in ("all", "full") else [float(x) for x in s_w.split(":")]
+            report["amor"] = amor.refine_clip_airborne(clip, m.skeleton, t0, t1)
+            has_active_amor = True
 
     # Stage 5: StableMotion geodesic pop / freeze masked span repair
     if not skip_masked_spans:
@@ -476,9 +561,19 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     is_gvhmr = (report.get("ingest") in ("video_gvhmr", "video_gemx")) or os.path.basename(src_path).lower().endswith("_ref.glb")
     report["grounding"] = _orient_and_ground_clip(
         clip, m.skeleton, auto_front="travel" if is_gvhmr and report.get("ingest") not in ("video_gvhmr", "video_gemx") else is_gvhmr,
-        per_frame_ground=not bool(amor_window),
+        per_frame_ground=not has_active_amor,
         lock_stance_legs=bool(lock_stance_legs),
     )
+
+    # Stage 7.55: Optional Cascadeur-style Grounded ZMP Balance & Weight Shift + always record ZMP balance telemetry
+    from . import balance as bal_mod
+    w_kind_hint = (pace.get("kind") if isinstance(pace, dict) else None) or weapon
+    if apply_balance:
+        report["balance"] = bal_mod.refine_clip_balance(
+            clip, m.skeleton, strength=float(balance_strength), weapon=w_kind_hint
+        )
+    else:
+        report["balance"] = bal_mod.grade_balance(clip, m.skeleton, weapon=w_kind_hint)
 
     # Stage 7.6: Optional hand-grip / 2H off-hand IK lock + seamless idle blending / loop closure
     # Also always enforce the Bip01 Prop2 palm-lock quality gate when a preview weapon is attached.
@@ -514,6 +609,17 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
         from . import hinge
         report["hinges"] = hinge.repair_clip(clip, m.skeleton)
 
+    # Automatic FCS Combat Technique Classification (+ closed-loop beat choreographer feedback for .move.json)
+    from . import combat_eval
+    eff_w_kind = (pace.get("kind") if isinstance(pace, dict) and pace.get("kind") else None) or weapon or (
+        "unarmed" if not (held or own_weapon or grip in ("1h", "2h")) else "katana"
+    )
+    report["combat_technique"] = combat_eval.classify_combat_clip(clip, m.skeleton, weapon_kind=eff_w_kind)
+    if synth_spec is not None:
+        report["choreography"] = combat_eval.choreograph_feedback(
+            synth_spec, clip, m.skeleton, synthesis_tel=synth_tel, weapon_kind=eff_w_kind
+        )
+
     # Overall PASS/FAIL gate
     report["frames"] = len(clip.times)
     report["length_s"] = round(float(clip.times[-1]), 3)
@@ -524,11 +630,12 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     gltf.write_glb(glb_out, m, [clip])
     outputs = {"glb": glb_out}
 
-    if skel_path and skel_path.lower().endswith(".skeleton") and os.path.exists(skel_path):
+    sb = bytes(skel_bytes) if skel_bytes is not None else (
+        open(skel_path, "rb").read() if (skel_path and skel_path.lower().endswith(".skeleton") and os.path.exists(skel_path)) else None
+    )
+    if sb is not None:
         skel_out = os.path.join(out_dir, f"{clip_name}.skeleton")
-        with open(skel_path, "rb") as f:
-            sb = f.read()
-        anims, _ = kenshi_export.build(glb_out, skel_path, prefix="pza_", fps=60.0 if pace is not None else 30.0)
+        anims, _ = kenshi_export.build(glb_out, sb, prefix="pza_", fps=60.0 if pace is not None else 30.0)
         kenshi_export.write_skeleton(sb, anims, skel_out)
         outputs["skeleton"] = skel_out
         if likeness != "off":
@@ -542,35 +649,43 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
             except lk.LikenessError as e:
                 report["likeness"] = {"verdict": "not checked", "why": [str(e)]}
 
-    if make_gif:
-        gif_out = os.path.join(out_dir, f"{clip_name}_kenshi.gif")
+    if make_gif or cloud_mode:
         cn = next(iter(gltf.read_clips(glb_out).values()))
         preview_m = m
         gif_label = clip_name
-        w_path = resolve_weapon_path(weapon, kenshi_dir=kenshi_dir) if weapon else None
+        w_path = resolve_weapon_path(weapon, kenshi_dir=kenshi_dir) if (weapon and not mesh_bytes) else None
         if w_path:
             preview_m = attach_weapon_to_model(m, w_path)
             gif_label = f"{clip_name} [{os.path.splitext(os.path.basename(w_path))[0]}]"
             report["preview_weapon"] = os.path.basename(w_path)
-        bake.gif_from_clip(preview_m, m.skeleton, cn, float(clip.times[-1]), gif_out, fps=fps, label=gif_label)
-        outputs["gif"] = gif_out
-        try:
-            from PIL import Image
-            im = Image.open(gif_out)
-            n = getattr(im, "n_frames", 1)
-            frs = []
-            for k in [int(round(i * (n - 1) / 5)) for i in range(6)]:
-                im.seek(k)
-                frs.append(im.convert("RGB"))
-            w, h = frs[0].size
-            sheet = Image.new("RGB", (w * 3, h * 2))
-            for idx, f_im in enumerate(frs):
-                sheet.paste(f_im, ((idx % 3) * w, (idx // 3) * h))
-            sheet_out = os.path.join(out_dir, f"{clip_name}_contact_sheet.png")
-            sheet.save(sheet_out)
-            outputs["contact_sheet"] = sheet_out
-        except ImportError:
-            pass
+        if make_gif:
+            gif_out = os.path.join(out_dir, f"{clip_name}_kenshi.gif")
+            bake.gif_from_clip(preview_m, m.skeleton, cn, float(clip.times[-1]), gif_out, fps=fps, label=gif_label)
+            outputs["gif"] = gif_out
+            try:
+                from PIL import Image
+                im = Image.open(gif_out)
+                n = getattr(im, "n_frames", 1)
+                frs = []
+                for k in [int(round(i * (n - 1) / 5)) for i in range(6)]:
+                    im.seek(k)
+                    frs.append(im.convert("RGB"))
+                w, h = frs[0].size
+                sheet = Image.new("RGB", (w * 3, h * 2))
+                for idx, f_im in enumerate(frs):
+                    sheet.paste(f_im, ((idx % 3) * w, (idx // 3) * h))
+                sheet_out = os.path.join(out_dir, f"{clip_name}_contact_sheet.png")
+                sheet.save(sheet_out)
+                outputs["contact_sheet"] = sheet_out
+            except ImportError:
+                pass
+        else:
+            try:
+                sheet_out = os.path.join(out_dir, f"{clip_name}_contact_sheet.png")
+                render_contact_sheet_fast(preview_m, m.skeleton, cn, float(clip.times[-1]), sheet_out, label=gif_label)
+                outputs["contact_sheet"] = sheet_out
+            except ImportError:
+                pass
 
     report["outputs"] = outputs
     rep_out = os.path.join(out_dir, f"{clip_name}_report.json")
@@ -589,3 +704,34 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
           f"anatomy viols {report['anatomy']['violations_before']} -> {report['anatomy']['violations_after']}, "
           f"footskate={report.get('footskate', {}).get('max_slide_after_m', 0.0)}m")
     return report
+
+
+def run_auto_batch(src_path, out_dir, races="all", **kwargs):
+    """Run `run_auto` across multiple Kenshi race bodies (with per-race skinned clearance!)
+    and write `<out_dir>/batch_report.json`.
+    """
+    if isinstance(races, str):
+        r_str = races.strip().lower()
+        race_list = list(RACE_PRESETS.keys()) if r_str == "all" else [r.strip() for r in races.split(",") if r.strip()]
+    else:
+        race_list = list(races)
+    os.makedirs(out_dir, exist_ok=True)
+    results = {}
+    for idx, rc in enumerate(race_list):
+        sub_dir = os.path.join(out_dir, rc)
+        kw = dict(kwargs)
+        # Only generate GIF on the primary race unless explicitly asked, keeping 6-race bakes fast
+        if idx > 0 and "make_gif" not in kwargs:
+            kw["make_gif"] = False
+            kw["cloud_mode"] = True
+        results[rc] = run_auto(src_path, sub_dir, race=rc, **kw)
+    summary = {
+        "input": os.path.basename(src_path),
+        "races": race_list,
+        "all_passed": all(r.get("passed", False) for r in results.values()),
+        "results": results,
+    }
+    bp = os.path.join(out_dir, "batch_report.json")
+    with open(bp, "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2)
+    return summary

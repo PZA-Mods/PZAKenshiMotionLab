@@ -28,6 +28,8 @@ def _seg_dist(P, a, b):
 
 
 def build_skeleton(lm, leg_bones=4, wing_bones=2, antenna_bones=2, abdomen_bones=3, arm_bones=2, log=print):
+    if lm.get('plan') == 'serpent':
+        abdomen_bones = max(int(abdomen_bones), 7)
     sp = np.array(lm['spine'])
     vertical = lm.get('spine_axis') == 'y'
     sk = Skeleton(); tails = {}; heads = {}

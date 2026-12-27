@@ -203,9 +203,30 @@ def build(model, out_dir, against=None, clips=('walk', 'run'), log=print, gifs=T
         log('studio %s (combat): ' % title + ', '.join('%s %s' % (k.split(' (')[0], g) for k, v, g in rows))
         sections.append(_oneshot_section(title, model, F, rig, root, rows, gifs, extra))
     os.makedirs(out_dir, exist_ok=True)
-    page = PAGE.replace('{{SECTIONS}}', '\n'.join(sections)).replace('{{REF}}', html.escape(
+    # Bake the requested clips into an in-memory .glb so studio.html includes the live interactive WebGL2 3D viewport
+    from . import bake, gltf, web_studio
+    baked_clips = []
+    for cname in clips:
+        if cname in by:
+            baked_clips.append(bake.bake(drv, by[cname], fps=FPS))
+    for title, sp, _ in jobs:
+        c_sp, _ = passes.synthesize(drv, sp, fps=FPS)
+        baked_clips.append(c_sp)
+    glb_bytes = gltf.write_glb_bytes(model, baked_clips, tails=rm.get('tails')) if baked_clips else None
+    ref_note = html.escape(
         'Kenshi clips from ' + os.path.basename(against) if against else
-        "numbers measured from Kenshi's clips (" + str(rm.get('gait_profile_from', 'none')) + ')'))
+        "numbers measured from Kenshi's clips (" + str(rm.get('gait_profile_from', 'none')) + ')')
+    legacy_header = (
+        '<p class="sub" style="color:var(--muted);margin:0 0 14px">Reference: %s. '
+        'Green: within 25%% of reference (smoothness: at most 1.5x); amber: within 50%%; red: further.</p>\n' % ref_note
+    )
+    page = web_studio.build_interactive_studio_html(
+        title='Motion Lab 3D Studio',
+        primary_glb_bytes=glb_bytes,
+        telemetry=web_studio.extract_clip_telemetry(model, baked_clips[0]) if baked_clips else {},
+        legacy_sections_html=legacy_header + '\n'.join(sections),
+        live_api=False,
+    )
     path = os.path.join(out_dir, 'studio.html')
     with open(path, 'w', encoding='utf-8') as f: f.write(page)
     log('wrote %s' % path)

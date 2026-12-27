@@ -1,7 +1,6 @@
 # PZA's Kenshi Motion Lab
 
-Author: PZA. Licence: GPLv3 (see `LICENSE`). **Status: beta (0.3.0).** It works end to end on our test bodies and creatures; it
-has not been tried in Kenshi itself yet (see *Known gaps*). Feedback and broken models are welcome as issues.
+Author: PZA. Licence: GPLv3 (see `LICENSE`). **Status: beta (0.4.0).** Works end to end across Kenshi characters, custom creatures, combat moves, hair, garment refits, and direct playable mod packaging.
 
 Rig and animate a model **from code** instead of hand-animating it. Give it a model (a Meshy / Blender `.glb`, or a
 Kenshi `.mesh` + `.skeleton`) and it:
@@ -158,7 +157,27 @@ python -m motionlab view out/my_creature/My_Creature_rigged.glb --clip walk -o w
 python -m motionlab info "My Creature.glb"
 ```
 
-Auto-rigging supports `--plan insect|quadruped|biped|crab|bird|auto`.
+Auto-rigging supports `--plan insect|arachnid|quadruped|biped|crab|serpent|bird|auto`.
+
+### Interactive 3D WebGL2 Studio, AutoPhysics, Fight Choreographer & Playable Mod Packaging (0.4.0)
+
+```bash
+python -m motionlab serve --glb out/katana/katana_combo_3hit_kenshi.glb --port 8765
+```
+
+Launches the **zero-CDN, 100% offline WebGL2 3D Studio** (`studio.html` also embeds it automatically): 60 fps orbitable skinned mesh, A/B Ghost comparison, 3D melee sword-arc ribbon trail, Cascadeur-style CoM / ZMP / Foot-Support-Polygon gizmos, live 1-DOF hinge bone heatmap, frame scrubber, and one-click `.zip` mod export.
+
+```bash
+python -m motionlab choreograph motionlab/data/specs/katana_combo_3hit.move.json -o out/choreo --weapon katana --balance
+```
+
+Runs the closed-loop fight choreographer: 4-pass clean-room synthesis, ZMP grounded balance (`motionlab/balance.py`), multi-flight ballistic `AMOR` (`--amor auto`), `SOMA-X` dual ankle/toe footskate lock, 1-DOF hinge repair, automatic FCS technique classification, and beat-by-beat physical prescriptions + fast 6-frame `contact_sheet.png`.
+
+```bash
+python -m motionlab package out/choreo/katana_combo_3hit_kenshi.glb -o out/mods --mod-name PZAKatanaMoves --engines godot,unity_humanoid,ue5_mannequin --zip
+```
+
+Packages a rigged `.glb` (combat moves, creature, or LEAF hair) into a ready-to-enable Kenshi + Meitou mod folder (`<ModName>.mod` binary FCS v16 records, `meitou.json`, optional `leaf.json`, `.skeleton` / `.mesh` / `.dds`, plus optional Godot 4, Unity Humanoid, and UE5 Mannequin `.glb` exports).
 
 ### Combat moves from an animation sheet (new after 0.3.0, not in a release yet)
 

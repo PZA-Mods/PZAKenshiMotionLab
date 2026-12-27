@@ -6,8 +6,14 @@ import struct, sys
 HEADER, BLENDMODE, BONE, BONE_PARENT, ANIMATION, ANIM_BASEINFO, TRACK, KEYFRAME, LINK = \
     0x1000, 0x1010, 0x2000, 0x3000, 0x4000, 0x4010, 0x4100, 0x4110, 0x5000
 
-def read(path):
-    d = open(path, 'rb').read()
+def read(path_or_bytes):
+    if isinstance(path_or_bytes, (bytes, bytearray, memoryview)):
+        d = bytes(path_or_bytes)
+    elif hasattr(path_or_bytes, 'read'):
+        d = path_or_bytes.read()
+    else:
+        with open(path_or_bytes, 'rb') as f_in:
+            d = f_in.read()
     p = 0
     def u16():
         nonlocal p; v = struct.unpack_from('<H', d, p)[0]; p += 2; return v

@@ -156,8 +156,8 @@ def keys_only_prefix(bones):
     return out
 
 
-def write_skeleton(skel_data, anims, path):
-    """skel_data: bytes of the target .skeleton. anims: [(name, length, {handle: [(time, q xyzw, t units)]})]."""
+def write_skeleton_bytes(skel_data, anims):
+    """Serialize target `skel_data` (bytes) + `anims` into an in-memory `.skeleton` bytes blob."""
     out = bytearray(skeleton_prefix(skel_data))
     for name, length, tracks in anims:
         body = bytearray(_str(name) + struct.pack('<f', length))
@@ -168,6 +168,15 @@ def write_skeleton(skel_data, anims, path):
                 tb += _chunk(KEYFRAME, kb)
             body += _chunk(TRACK, bytes(tb))
         out += _chunk(ANIMATION, bytes(body))
+    return bytes(out)
+
+
+def write_skeleton(skel_data, anims, path=None):
+    """skel_data: bytes of the target .skeleton. anims: [(name, length, {handle: [(time, q xyzw, t units)]})].
+    When `path` is None, returns `bytes` directly without touching disk."""
+    out = write_skeleton_bytes(skel_data, anims)
+    if path is None:
+        return out
     tmp = path + '.tmp'
     with open(tmp, 'wb') as f: f.write(out)
     os.replace(tmp, path)

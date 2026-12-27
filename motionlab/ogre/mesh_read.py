@@ -2,6 +2,7 @@
 # returns submeshes, vertex elements, bone assignments and the skeleton link (run it on a file for a summary).
 # usage: python mesh_read.py <file.mesh> [--verts N]
 import struct, sys
+import numpy as np
 
 M_HEADER = 0x1000
 M_MESH = 0x3000
@@ -21,9 +22,10 @@ M_SUBMESH_NAME_TABLE = 0xA000
 
 SEMANTICS = {1: 'position', 2: 'blend_weights', 3: 'blend_indices', 4: 'normal', 5: 'diffuse',
              6: 'specular', 7: 'uv', 8: 'binormal', 9: 'tangent'}
-# vertex element type -> (struct format, byte size)
-TYPES = {0: ('f', 4), 1: ('2f', 8), 2: ('3f', 12), 3: ('4f', 16), 4: ('I', 4), 5: ('h', 2),
-         6: ('2h', 4), 7: ('3h', 6), 8: ('4h', 8), 9: ('4B', 4), 10: ('4B', 4), 11: ('4B', 4)}
+# vertex element type -> (struct format, byte size, numpy dtype, count)
+TYPES = {0: ('f', 4, '<f4', 1), 1: ('2f', 8, '<f4', 2), 2: ('3f', 12, '<f4', 3), 3: ('4f', 16, '<f4', 4),
+         4: ('I', 4, '<u4', 1), 5: ('h', 2, '<i2', 1), 6: ('2h', 4, '<i2', 2), 7: ('3h', 6, '<i2', 3),
+         8: ('4h', 8, '<i2', 4), 9: ('4B', 4, '<u1', 4), 10: ('4B', 4, '<u1', 4), 11: ('4B', 4, '<u1', 4)}
 
 class R:
     def __init__(self, d): self.d, self.p = d, 0
@@ -64,11 +66,29 @@ def read_geometry(r, end):
 def element(g, vi, el):
     src, typ, sem, off, idx = el
     vsize, data = g['buffers'][src]
-    fmt, size = TYPES[typ]
+    fmt = TYPES[typ][0]
     return struct.unpack_from('<' + fmt, data, vi * vsize + off)
 
-def read(path):
-    d = open(path, 'rb').read()
+def element_array(g, el):
+    """Vectorized zero-copy strided read of vertex element `el` across all `g['count']` vertices -> float64 (N, K)."""
+    src, typ, sem, off, idx = el
+    n = int(g['count'])
+    _, _, dt_str, cnt = TYPES[typ]
+    if n <= 0:
+        return np.zeros((0, cnt), dtype=np.float64)
+    vsize, data = g['buffers'][src]
+    dt = np.dtype(dt_str)
+    arr = np.ndarray(shape=(n, cnt), dtype=dt, buffer=data, offset=off, strides=(vsize, dt.itemsize))
+    return arr.astype(np.float64, copy=True)
+
+def read(path_or_bytes):
+    if isinstance(path_or_bytes, (bytes, bytearray, memoryview)):
+        d = bytes(path_or_bytes)
+    elif hasattr(path_or_bytes, 'read'):
+        d = path_or_bytes.read()
+    else:
+        with open(path_or_bytes, 'rb') as f:
+            d = f.read()
     r = R(d)
     if r.u16() != M_HEADER: raise ValueError('not an Ogre .mesh file')
     version = r.s()
