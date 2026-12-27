@@ -86,6 +86,28 @@ def load_mesh(path, skeleton_path=None, units_per_metre=KENSHI_UNITS_PER_METRE, 
             c = cnt[vi]
             if c < 4 and bone in hidx: J[vi, c] = hidx[bone]; Wt[vi, c] = w; cnt[vi] += 1
         s_ = Wt.sum(1, keepdims=True); Wt = np.where(s_ > 0, Wt / np.maximum(s_, 1e-12), 0)
+        unw = np.nonzero(s_[:, 0] <= 1e-8)[0]
+        if len(unw) and len(mo.tris):
+            # Kenshi's human_female.mesh has an orphan 0-weight head vertex: inherit skinning from weighted triangle mates
+            for _ in range(2):
+                if not len(unw): break
+                unw_set = set(int(x) for x in unw)
+                for a, b, c in mo.tris:
+                     tri_v = (int(a), int(b), int(c))
+                     if any(v in unw_set for v in tri_v):
+                         donors = [v for v in tri_v if v not in unw_set]
+                         if donors:
+                             d0 = donors[0]
+                             for v in tri_v:
+                                 if v in unw_set:
+                                     J[v] = J[d0]; Wt[v] = Wt[d0]; unw_set.discard(v)
+                unw = np.array(sorted(unw_set), dtype=int)
+        if len(unw) and len(sk.names):
+            Wr = sk.world_rest()
+            bpos = np.array([w[:3, 3] for w in Wr], dtype=float)
+            for v in unw:
+                bi = int(np.argmin(np.linalg.norm(bpos - mo.verts[v], axis=1)))
+                J[v, 0] = bi; Wt[v, 0] = 1.0
         mo.skeleton, mo.joints, mo.weights = sk, J, Wt
         mo.ogre_animations = [a[0] for a in anims]
         mo.skeleton_file = None if isinstance(sp, (bytes, bytearray, memoryview)) or hasattr(sp, 'read') else sp
