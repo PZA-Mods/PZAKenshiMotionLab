@@ -83,12 +83,7 @@ def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60
     if s_amt <= 1e-4:
         return {"skipped": "zero_strength"}
 
-    # 1. Weapon-aware ZMP weight-shift balance (Cascadeur / Active Ragdoll CoM support)
-    bal_rep = balance.refine_clip_balance(
-        clip, sk, strength=0.55 * s_amt, weapon=weapon, weapon_kg=weapon_kg
-    )
-
-    # Snapshot world poses and original foot anchor positions before hip dynamics
+    # 1. Snapshot world poses and original foot anchor positions before hip dynamics
     W_all = [footskate._fk_all(clip, sk, fi) for fi in range(T)]
     hip_bi = roles_map["hips"]
     l_foot_bi, r_foot_bi = roles_map["l_foot"], roles_map["r_foot"]
@@ -267,6 +262,11 @@ def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60
         clip.tracks[th_bi]["r"] = th_qs
         clip.tracks[kn_bi]["r"] = kn_qs
         clip.tracks.setdefault(ft_bi, {})["r"] = ft_qs
+
+    # 5. Weapon-aware ZMP weight-shift counterbalance AFTER hip lean/roll/dip so final CoM stays over support
+    bal_rep = balance.refine_clip_balance(
+        clip, sk, strength=0.55 * s_amt, weapon=weapon, weapon_kg=weapon_kg
+    )
 
     return {
         "balance": bal_rep,
