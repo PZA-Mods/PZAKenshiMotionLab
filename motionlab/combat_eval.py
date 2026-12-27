@@ -336,12 +336,17 @@ def choreograph_feedback(spec_or_path, clip, sk, synthesis_tel=None, weapon_kind
                     f"Beat {bi_idx} (t={bt:.2f}s, {tag}): blade passes {ch_cm:.1f} cm from chest (<13 cm safe clearance) -> widen hand X or increase forward Z"
                 )
 
-        # 4. ZMP balance check on grounded non-impact beats
+        # 4. ZMP / CoM balance check: strict ZMP on quasi-static stances (start/guard/hold/end),
+        # CoM support check during dynamic lunge/spin acceleration beats (windup/chamber/spin)
         if bal is not None and bal["grounded"][fi] and tag not in ("impact",):
-            z_out = float(bal["zmp_outside_m"][fi])
-            if z_out > 0.12:
+            horiz_a = float(np.linalg.norm(bal["acc"][fi, [0, 2]]))
+            is_dynamic = tag in ("windup", "chamber", "spin", "draw") or horiz_a >= 2.0
+            err_m = float(bal["com_outside_m"][fi]) if is_dynamic else float(bal["zmp_outside_m"][fi])
+            lim_m = 0.14 if is_dynamic else 0.12
+            if err_m > lim_m:
+                kind_b = "CoM" if is_dynamic else "ZMP"
                 b_issues.append(
-                    f"Beat {bi_idx} (t={bt:.2f}s, {tag}): ZMP {z_out * 100:.1f} cm outside foot support -> widen stance foot step or shift pelvis closer to planted foot"
+                    f"Beat {bi_idx} (t={bt:.2f}s, {tag}): {kind_b} {err_m * 100:.1f} cm outside foot support -> widen stance foot step or shift pelvis closer to planted foot"
                 )
 
         total_issues += len(b_issues)

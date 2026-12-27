@@ -99,7 +99,7 @@ def _motionlab_map(model):
           'arms': [], 'tails': dict(getattr(sk, 'tails', {}) or {}), 'source_rig': 'motionlab'}
     groups = {}
     for n in sk.names:
-        m = re.match(r'^((leg|wing|antenna)_[LR]\d*)_(\d+)$', n)
+        m = re.match(r'^((leg|arm|wing|antenna)_[LR]\d*)_(\d+)$', n)
         if m: groups.setdefault((m.group(2), m.group(1)), []).append(n)
     lo, hi = model.bounds(); H = float(hi[1] - lo[1])
     for (kind, nm), bones in sorted(groups.items()):
@@ -108,9 +108,36 @@ def _motionlab_map(model):
         tip = np.array(rm['tails'][bones[-1]]) if bones[-1] in rm['tails'] else W[last][:3, 3]   # bone end when stored
         e = {'name': nm, 'side': nm.split('_')[1][0], 'bones': bones, 'tip': [float(x) for x in tip],
              'parent': sk.names[sk.parents[sk.index(bones[0])]]}
-        if kind == 'leg': e['lifted'] = bool(tip[1] - lo[1] > 0.15 * H)
-        rm[{'leg': 'legs', 'wing': 'wings', 'antenna': 'antennae'}[kind]].append(e)
-    return rm if rm['legs'] else None
+        if kind == 'leg':
+            e['lifted'] = bool(tip[1] - lo[1] > 0.15 * H)
+        rm[{'leg': 'legs', 'arm': 'arms', 'wing': 'wings', 'antenna': 'antennae'}[kind]].append(e)
+    n_legs, n_arms, n_wings, n_abd = len(rm['legs']), len(rm['arms']), len(rm['wings']), len(rm['spine'])
+    body_p, head_p = W[sk.index('body')][:3, 3], W[sk.index('head')][:3, 3]
+    vertical = (head_p[1] - body_p[1]) > 1.2 * abs(head_p[2] - body_p[2]) and n_abd == 0
+    if n_legs == 0 and n_abd >= 5: rm['plan'] = 'serpent'
+    elif vertical and n_legs == 2: rm['plan'] = 'biped'
+    elif n_legs >= 7: rm['plan'] = 'arachnid'
+    elif n_legs == 2 and n_wings >= 2: rm['plan'] = 'bird'
+    elif n_legs >= 4 and n_arms >= 2: rm['plan'] = 'crab'
+    elif n_legs == 4 and n_wings == 0: rm['plan'] = 'quadruped'
+    else: rm['plan'] = 'insect'
+    for e in rm['legs']:
+        j_pts = np.array([W[sk.index(b)][:3, 3] for b in e['bones']] + [np.array(e['tip'], float)])
+        L_leg = float(np.sum(np.linalg.norm(np.diff(j_pts, axis=0), axis=1))) + 1e-9
+        splay = float(np.hypot(j_pts[-1][0] - j_pts[0][0], j_pts[-1][2] - j_pts[0][2]))
+        if rm['plan'] in ('arachnid', 'insect', 'crab') or splay > 0.45 * L_leg:
+            e['bend'] = [0.0, 1.0, 0.0]
+        elif rm['plan'] == 'biped':
+            e['bend'] = [0.0, 0.0, 1.0]
+        elif rm['plan'] == 'bird':
+            kk = len(j_pts) // 2
+            dz = float(j_pts[kk][2] - 0.5 * (j_pts[0][2] + j_pts[-1][2]))
+            e['bend'] = [0.0, 0.0, 1.0 if dz > 0.015 * H else -1.0]
+        else:
+            kk = len(j_pts) // 2
+            dz = float(j_pts[kk][2] - 0.5 * (j_pts[0][2] + j_pts[-1][2]))
+            e['bend'] = [0.0, 0.0, (1.0 if dz > 0 else -1.0)] if abs(dz) > 0.015 * H else [0.0, 0.0, -1.0 if e['name'].endswith('1') else 1.0]
+    return rm if (rm['legs'] or rm['plan'] == 'serpent') else None
 
 
 def rigmap_from_skeleton(model):
@@ -118,7 +145,7 @@ def rigmap_from_skeleton(model):
     if model.skeleton is None: return None
     for f in (_bip01_map, _motionlab_map):
         rm = f(model)
-        if rm and rm['legs']:
+        if rm and (rm['legs'] or rm.get('plan') == 'serpent'):
             if rm['plan'] in ('biped', 'quadruped'):
                 from .profiles import lookup
                 prof, src = lookup(getattr(model, 'skeleton_file', None), rm['plan'])

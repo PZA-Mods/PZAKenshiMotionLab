@@ -19,6 +19,7 @@ ok(all(e.get('foot') for e in rm['legs']), 'feet kept level: %s' % [e.get('foot'
 drv = motion.Driver(motion.Rig(m.skeleton, rm))
 names = [c.name for c in motion.standard_clips(drv)]
 MOVES = ['knockdown_back', 'knockdown_front', 'getup_back', 'getup_front', 'roll_forward', 'roll_dive',
+         'dodge_roll_forward', 'dodge_roll_back', 'dodge_roll_left', 'dodge_roll_right',
          'jump_up', 'jump_forward', 'jump_down', 'land_soft', 'land_hard']
 STRIDE = ['jump_walk', 'jump_run']
 ok(names == ['idle', 'walk', 'run'] + MOVES + STRIDE + ['hip_thrust'], 'clips for a person: %s' % names)
@@ -35,8 +36,8 @@ for cd in motion.standard_clips(drv):
         start_ok = abs(mc['pelvis_start'] - 1) < 0.03 if cd.name in ('jump_up', 'jump_forward') else mc['pelvis_start'] > 1.5
         ok(start_ok and abs(mc['pelvis_end'] - 1) < 0.03 and mc['pelvis_min'] < 0.8,
            '%s: pelvis %.2f -> lowest %.2f -> %.2f of standing height' % (cd.name, mc['pelvis_start'], mc['pelvis_min'], mc['pelvis_end']))
-    elif cd.name.startswith('roll'):                     # stand -> roll over the back (pelvis low) -> stand again
-        ok(abs(mc['pelvis_start'] - 1) < 0.03 and abs(mc['pelvis_end'] - 1) < 0.03 and mc['pelvis_min'] < 0.3,
+    elif 'roll' in cd.name:                              # stand -> roll over the back (pelvis low) -> stand again
+        ok(abs(mc['pelvis_start'] - 1) < 0.03 and abs(mc['pelvis_end'] - 1) < 0.03 and mc['pelvis_min'] < 0.35,
            '%s: pelvis %.2f -> lowest %.2f -> %.2f of standing height' % (cd.name, mc['pelvis_start'], mc['pelvis_min'], mc['pelvis_end']))
     else:
         down = cd.name.startswith('knockdown')
@@ -45,7 +46,7 @@ for cd in motion.standard_clips(drv):
     ok(mc['lowest_joint'] > -0.03, '%s: lowest joint %.3f of standing height' % (cd.name, mc['lowest_joint']))
     ok(mc['hand_miss_m'] < 0.05, '%s: planted hand miss %.3f m (%d let go out of reach, %d knees set on the floor, %d body lifts)'
        % (cd.name, mc['hand_miss_m'], mc['hand_releases'], mc['knee_floor_hits'], mc['body_floor_lifts']))
-    ok(not cd.loop and 1.0 < cd.length < 5.0, '%s: one-shot, %.2f s' % (cd.name, cd.length))
+    ok(not cd.loop and 0.85 < cd.length < 5.0, '%s: one-shot, %.2f s' % (cd.name, cd.length))
 # jumps really leave the ground (both feet up at the top of the flight) and the long jump lands where it says
 rig = drv.rig; feet_b = [rig.b('Bip01 L Foot'), rig.b('Bip01 R Foot')]; root_b = rig.b('Bip01')
 for name in ('jump_up', 'jump_forward'):

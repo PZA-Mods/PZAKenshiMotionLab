@@ -60,26 +60,15 @@ def _smooth_nd(arr, sigma_frames):
     return out
 
 
-def _closest_point_on_polygon_2d(pt, poly_pts):
-    """Closest point to `pt` (2,) inside the convex hull / segment / point set `poly_pts` (K, 2)."""
-    K = len(poly_pts)
-    if K == 0:
-        return pt.copy(), 0.0
-    if K == 1:
-        d = float(np.linalg.norm(pt - poly_pts[0]))
-        return poly_pts[0].copy(), d
-    if K == 2:
-        a, b = poly_pts[0], poly_pts[1]
-        ab = b - a
-        L2 = float(np.dot(ab, ab))
-        u = float(np.clip(np.dot(pt - a, ab) / max(L2, 1e-12), 0.0, 1.0))
-        q = a + u * ab
-        return q, float(np.linalg.norm(pt - q))
-
-    # Build 2D convex hull (Monotone Chain, K <= 8 contact joints)
-    pts = sorted({(float(p[0]), float(p[1])) for p in poly_pts})
+def _convex_hull_2d(poly_pts):
+    """Return the ordered 2D CCW convex hull (H, 2) of `poly_pts` (K, 2) so 3D Studio support
+    gizmos draw a clean perimeter without self-intersecting bowtie lines.
+    """
+    if len(poly_pts) == 0:
+        return np.zeros((0, 2), dtype=np.float64)
+    pts = sorted({(round(float(p[0]), 6), round(float(p[1]), 6)) for p in poly_pts})
     if len(pts) <= 2:
-        return _closest_point_on_polygon_2d(pt, np.array(pts, dtype=np.float64))
+        return np.array(pts, dtype=np.float64)
 
     def cross(o, a, b):
         return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
@@ -94,8 +83,29 @@ def _closest_point_on_polygon_2d(pt, poly_pts):
         while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0.0:
             upper.pop()
         upper.append(p)
-    hull = np.array(lower[:-1] + upper[:-1], dtype=np.float64)
+    return np.array(lower[:-1] + upper[:-1], dtype=np.float64)
+
+
+def _closest_point_on_polygon_2d(pt, poly_pts):
+    """Closest point to `pt` (2,) inside the convex hull / segment / point set `poly_pts` (K, 2)."""
+    hull = _convex_hull_2d(poly_pts)
     H = len(hull)
+    if H == 0:
+        return pt.copy(), 0.0
+    if H == 1:
+        d = float(np.linalg.norm(pt - hull[0]))
+        return hull[0].copy(), d
+    if H == 2:
+        a, b = hull[0], hull[1]
+        ab = b - a
+        L2 = float(np.dot(ab, ab))
+        u = float(np.clip(np.dot(pt - a, ab) / max(L2, 1e-12), 0.0, 1.0))
+        q = a + u * ab
+        return q, float(np.linalg.norm(pt - q))
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
     # Check if inside CCW convex hull
     inside = True
     best_q = hull[0]
@@ -214,7 +224,7 @@ def compute_com_and_zmp(clip, sk, weapon_kg=0.0):
         for r in extra_roles:
             if world_roles[r][fi, 1] <= floor_y + 0.085:
                 pts.append(world_roles[r][fi, [0, 2]])
-        poly = np.array(pts, dtype=np.float64) if pts else np.zeros((0, 2), dtype=np.float64)
+        poly = _convex_hull_2d(pts) if pts else np.zeros((0, 2), dtype=np.float64)
         support_polys.append(poly)
         if len(poly) > 0:
             grounded[fi] = True

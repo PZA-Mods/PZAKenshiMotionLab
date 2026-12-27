@@ -43,12 +43,13 @@ def build_skeleton(lm, leg_bones=4, wing_bones=2, antenna_bones=2, abdomen_bones
         ys = sp[:, 1]
         def Sy(y): return np.array([np.interp(y, ys, sp[:, 0]), y, np.interp(y, ys, sp[:, 2])])
         ymin, ymax = lm['body_z']; neck, waist = lm['neck_z'], lm['waist_z']
-        root = add('root', -1, [Sy(waist)[0], 0.0, Sy(waist)[2]], [Sy(waist)[0], 0.0, Sy(waist)[2] + 0.1 * (ymax - ymin)])
-        body = add('body', root, Sy(waist), Sy(neck))
+        pel = Sy(waist)
+        root = add('root', -1, pel, pel + np.array([0.0, 0.0, 0.1 * (ymax - ymin)]))
+        body = add('body', root, pel, Sy(neck))
         head = add('head', body, Sy(neck), Sy(ymax))
         abd = []
         spine_bones = [body, head]
-        seg = {body: (Sy(waist), Sy(neck))}
+        seg = {body: (pel, Sy(neck))}
     else:
         zs = sp[:, 2]
         def S(z): return np.array([np.interp(z, zs, sp[:, 0]), np.interp(z, zs, sp[:, 1]), z])
@@ -63,31 +64,41 @@ def build_skeleton(lm, leg_bones=4, wing_bones=2, antenna_bones=2, abdomen_bones
             par = add('abdomen_%02d' % (k + 1), par, S(zz[k]), S(zz[k + 1])); abd.append(par)
         spine_bones = [body, head] + abd
         seg = {body: (S(waist), S(neck))}       # the thorax bone covers waist..neck for this choice (its pivot is mid-thorax)
-    def nearest_spine(p):
-        best, bi = 1e18, body
-        for b in spine_bones:
-            nm = sk.names[b]
-            a_, b_ = seg.get(b, (np.array(heads[nm]), np.array(tails[nm])))
-            dd = float(_seg_dist(np.asarray([p]), a_, b_)[0])
-            if dd < best: best, bi = dd, b
-        return bi
-    rigmap = {'plan': lm.get('plan', 'insect'), 'units': 'metres', 'forward': '+Z', 'up': '+Y',
+    plan = lm.get('plan', 'insect')
+    rigmap = {'plan': plan, 'units': 'metres', 'forward': '+Z', 'up': '+Y',
               'root': 'root', 'body': 'body', 'head': 'head', 'spine': [sk.names[b] for b in abd],
               'legs': [], 'arms': [], 'wings': [], 'antennae': []}
     H = lm['height']
-    for kind, nb, key, parent_rule in (('leg', leg_bones, 'legs', 'nearest'), ('arm', arm_bones, 'arms', 'body'),
+    def _leg_bend(j_pts, leg_name):
+        L_leg = float(np.sum(np.linalg.norm(np.diff(j_pts, axis=0), axis=1))) + 1e-9
+        splay = float(np.hypot(j_pts[-1][0] - j_pts[0][0], j_pts[-1][2] - j_pts[0][2]))
+        if plan in ('arachnid', 'insect', 'crab') or splay > 0.45 * L_leg:
+            return [0.0, 1.0, 0.0]  # dorsal (+Y) + radial-outward arch; never flips into floor V-elbows
+        if plan == 'biped':
+            return [0.0, 0.0, 1.0]
+        kk = (len(j_pts) - 1 + 1) // 2
+        dz = float(j_pts[kk][2] - 0.5 * (j_pts[0][2] + j_pts[-1][2]))
+        if plan == 'bird':
+            return [0.0, 0.0, 1.0 if dz > 0.015 * H else -1.0]  # avian intertarsal hock bends backward (-Z)
+        if abs(dz) > 0.015 * H:
+            return [0.0, 0.0, 1.0 if dz > 0.0 else -1.0]
+        return [0.0, 0.0, -1.0 if leg_name.endswith('1') else 1.0]
+
+    for kind, nb, key, parent_rule in (('leg', leg_bones, 'legs', 'body'), ('arm', arm_bones, 'arms', 'body'),
                                        ('wing', wing_bones, 'wings', 'body'), ('antenna', antenna_bones, 'antennae', 'head')):
         for e in lm.get(key, []):
             pts = np.array(e['points'])
             j = fit_polyline(pts, nb)
-            par = nearest_spine(j[0]) if parent_rule == 'nearest' else (body if parent_rule == 'body' else head)
+            par = body if parent_rule == 'body' else head
             names = []
             for k in range(nb):
                 nm = '%s_%02d' % (e['name'], k + 1)
                 par = add(nm, par, j[k], j[k + 1]); names.append(nm)
             ent = {'name': e['name'], 'side': e['side'], 'bones': names, 'tip': [float(x) for x in j[-1]],
                    'parent': sk.names[sk.parents[sk.index(names[0])]]}
-            if kind == 'leg': ent['lifted'] = bool(j[-1][1] > 0.15 * H)
+            if kind == 'leg':
+                ent['lifted'] = bool(j[-1][1] > 0.15 * H)
+                ent['bend'] = _leg_bend(j, e['name'])
             rigmap[key].append(ent)
     rigmap['tails'] = tails
     log('skeleton: %d bones (%d legs x %d, %d arms x %d, %d wings x %d, %d antennae x %d, abdomen %d)' % (

@@ -306,21 +306,23 @@ class Driver:
         self.neck_carries_legs = nk is not None and any(_under(c[0], nk) for e, c in self.legs)
         if self.reach < 0.3 * self.leg_len: self.reach = 0.6 * self.leg_len      # upright legs (feet under the hips)
         # the longest stride every planted leg can take (stance speed must be the same for all legs or feet slide);
-        # straight-legged rigs need the body lowered a little while walking to get a stride at all
+        # straight-legged rigs and low wide arthropods need the body lowered a little while walking for a full stride
         self._Wr = Wr
         H_ = rig.height; self.crouch = 0.0
-        for c in np.linspace(0, 0.15 * H_, 16):
+        c_lim = 0.22 * H_ if self.plan in ('arachnid', 'crab', 'insect') else 0.15 * H_
+        for c in np.linspace(0, c_lim, 18):
             self.crouch = float(c)
             if self.stride_for(c) >= 0.45 * self.reach: break
         self.max_stride = self.stride_for(self.crouch)
-        # standing: lower the body until every planted leg has a little bend (straight legs cannot work their knees)
+        # standing: lower the body until every planted leg has bend + breathing bob headroom (0.014 * H_)
         self.stand_crouch = 0.0
-        for c in np.linspace(0, self.crouch, 12):
+        for c in np.linspace(0, max(self.crouch, 0.05 * H_), 14):
             self.stand_crouch = float(c)
-            if self.stride_for(c) >= 0.15 * self.reach: break
-        # running: crouch deeper (up to a quarter of the height) for a real stride instead of a shuffle
+            if self.stride_for(max(0.0, c - 0.014 * H_)) >= 0.15 * self.reach: break
+        # running: crouch deeper for a real athletic stride instead of a shuffle
+        r_lim = 0.28 * H_ if self.plan in ('arachnid', 'crab', 'insect') else 0.25 * H_
         self.run_crouch = self.crouch
-        for c in np.linspace(self.crouch, 0.25 * H_, 16):
+        for c in np.linspace(self.crouch, r_lim, 18):
             self.run_crouch = float(c)
             if self.stride_for(c) >= 0.8 * self.reach: break
         self.weapon_rig = self._weapon_rig()
@@ -349,10 +351,13 @@ class Driver:
             if near and (r.names[prop] == 'Bip01 Prop2' or float((Rs @ Y) @ along) > 0.3):   # the Kenshi held-item convention
                 blade, edge = Y, Z
             else:
+                # Bare hand bone (e.g. Bip01 L Hand where Prop1 sits away at the right hand): a closed fist holds a
+                # hilt ACROSS the palm (blade perpendicular to forearm->hand, pointing forward +Z at rest like HOLD_L),
+                # while knuckles / forearm->hand (`along`) face the cutting edge.
                 axes = [np.eye(3)[i] * sg for i in range(3) for sg in (1.0, -1.0)]
-                blade = max(axes, key=lambda a: float((Rs @ a) @ along))
-                rest_ax = [a for a in axes if abs(a @ blade) < 0.5]
-                edge = max(rest_ax, key=lambda a: float((Rs @ a)[2]))
+                edge = max(axes, key=lambda a: float((Rs @ a) @ along))
+                rest_ax = [a for a in axes if abs(a @ edge) < 0.5]
+                blade = max(rest_ax, key=lambda a: float((Rs @ a)[2]))
             out[e['side']] = {'clav': r.idx.get(e.get('clavicle')), 'hand': hd, 'sock': sock, 'prop': sock, 'blade': blade, 'edge': edge,
                               'reach': reach, 'held_item_socket': bool(near)}
         return out
@@ -377,16 +382,23 @@ class Driver:
                     lim.append(lo_)
             return 2.0 * min(lim) if lim else 0.5
 
-    def reach_shift(self, want_z, drop=0.0, slack=0.98):
-        """How far (up to want_z, signed) the body can shift forward / back with every planted foot at its rest place
-        still in reach of its own hip, with the body lowered by `drop` (leg by leg: a dog's front legs are short)."""
+    def reach_shift(self, want_z, drop=0.0, slack=0.98, body_rot=None, planted=None):
+        """How far (up to want_z, signed) the body can shift forward / back (and optionally pitch by `body_rot`) with
+        every planted foot at its rest place still in reach of its own hip, with the body lowered by `drop`."""
         lo_, hi_ = 0.0, 1.0
+        body_b = self.rig.b(self.map['body'])
+        bpiv = self._Wr[body_b][:3, 3]
         def ok(f):
+            off = np.array([0.0, -drop, f * want_z])
+            q_f = mx.q_slerp(mx.q_identity(), body_rot, f) if body_rot is not None else None
             for e, ch in self.legs:
-                if e.get('lifted'): continue
+                if e.get('lifted') or (planted is not None and e['name'] not in planted): continue
                 P0 = self.rig.chain_points(ch, self._Wr); kk = (len(ch) + 1) // 2
                 L = slack * (np.linalg.norm(P0[kk] - P0[0]) + np.linalg.norm(P0[-1] - P0[kk]))
-                hip = P0[0] + np.array([0.0, -drop, f * want_z])
+                hip = P0[0].copy()
+                if q_f is not None and self.rig.parents[ch[0]] == body_b:
+                    hip = bpiv + mx.q_rotate(q_f, hip - bpiv)
+                hip = hip + off
                 if np.linalg.norm(self.rest_tip[e['name']] - hip) > L: return False
             return True
         if ok(1.0): return want_z
@@ -483,18 +495,26 @@ class Driver:
             else: q[head] = r.local_from_world_delta(head, spec['head_rot'])
         if self.jaw is not None and spec.get('jaw_open'):
             q[self.jaw] = r.local_from_world_delta(self.jaw, mx.q_axis_angle([1, 0, 0], np.radians(spec['jaw_open'])))
-        for e, ch in self.arms:                                   # arms swing about the shoulder's side axis (+ optional lateral spread)
+        for e, ch in self.arms:                                   # arms swing about the shoulder's side axis (+ optional lateral spread / yaw)
             a = spec.get('arm_swing', {}).get(e['side'], 0.0)
             sp_deg = spec.get('arm_spread', {}).get(e['side'], 0.0)
+            yw_deg = spec.get('arm_yaw', {}).get(e['side'], 0.0)
+            sgn = 1.0 if r.Wrest[ch[0]][0, 3] >= 0 else -1.0
             dq = mx.q_axis_angle([1, 0, 0], np.radians(a))
+            if yw_deg:
+                dq = mx.q_mul(mx.q_axis_angle([0, 1, 0], np.radians(sgn * yw_deg)), dq)
             if sp_deg:
-                sgn = 1.0 if r.Wrest[ch[0]][0, 3] >= 0 else -1.0
                 dq = mx.q_mul(dq, mx.q_axis_angle([0, 0, 1], np.radians(sgn * sp_deg)))
             q[ch[0]] = r.local_from_world_delta(ch[0], dq)
             if len(ch) > 1:
                 fb = spec.get('forearm_bend', 0.0)
                 if isinstance(fb, dict): fb = fb.get(e['side'], 0.0)
-                q[ch[1]] = r.local_from_world_delta(ch[1], mx.q_axis_angle([1, 0, 0], np.radians(-fb)))
+                fy = spec.get('forearm_yaw', 0.0)
+                if isinstance(fy, dict): fy = fy.get(e['side'], 0.0)
+                fdq = mx.q_axis_angle([1, 0, 0], np.radians(-fb))
+                if fy:
+                    fdq = mx.q_mul(mx.q_axis_angle([0, 1, 0], np.radians(sgn * fy)), fdq)
+                q[ch[1]] = r.local_from_world_delta(ch[1], fdq)
         ar = spec.get('arm_rel')
         if ar:                                                    # measured arms: shoulder, upper arm, forearm, hand,
             for e, ch in self.arms:                               # each turned against its parent
@@ -602,6 +622,9 @@ class Driver:
                     if hl < La_:                              # hips too low for the thigh to reach the floor at this
                         need = max(need, float(floor) + np.sqrt(La_ * La_ - hl * hl) - pts[0][1])   # place: lift
                     pts = _knee_on_floor(pts, La_, Lb_, float(floor), float(tgt[1]), tgt)
+                    self.knee_floor_hits += 1
+                elif floor is not None and len(pts) > 3 and float(pts[1:-1, 1].min()) < floor:
+                    need = max(need, float(floor) - float(pts[1:-1, 1].min()))
                     self.knee_floor_hits += 1
                 r.aim_chain(ch, pts, q, t, s, W)
                 if e.get('foot') in r.idx:                            # keep the foot / hoof at its rest angle (flat)
@@ -1115,7 +1138,17 @@ def standard_clips(drv, ground_wings='hidden'):
                     y = ymax + air * H * np.sin(np.pi * ((ph * 2) % 1.0))
                     if va is not None: y = min(y, va)
             else:
-                y = -crouch + bob * H * np.cos(2 * w)
+                # Account for vertical bob + body pitch/roll lifting rear/outer hips so planted feet never lose reach
+                body_b = drv.rig.b(drv.map['body'])
+                bpiv = drv._Wr[body_b][:3, 3]
+                sp_p = abs(np.sin(np.radians(pitch)))
+                sp_r = abs(np.sin(np.radians(2.0)))
+                hip_lift = 0.0
+                for e_, ch_ in drv.legs:
+                    if not e_.get('lifted') and drv.rig.parents[ch_[0]] == body_b:
+                        rel_h = drv._Wr[ch_[0]][:3, 3] - bpiv
+                        hip_lift = max(hip_lift, abs(float(rel_h[2])) * sp_p + abs(float(rel_h[0])) * sp_r)
+                y = -(crouch + bob * H + hip_lift) + bob * H * np.cos(2 * w)
             sw = {k: v + arm_bias for k, v in arm_swing(ph, arm_amp).items()}
             # the elbow bends most as the arm comes FORWARD (fist up by the chest, Kenshi's run) and opens as it goes
             # back; arm_swing is + = back, so forward is the negative side (this sign was flipped: a straight arm
@@ -1167,43 +1200,89 @@ def standard_clips(drv, ground_wings='hidden'):
         # rear back with the head up, then lunge and snap the head down (mandibles first), feet stay planted
         wind = smoothstep(t / 0.30) * (1 - smoothstep((t - 0.30) / 0.10))
         snap = smoothstep((t - 0.30) / 0.10) * (1 - smoothstep((t - 0.55) / 0.40))
-        # only as far as EVERY planted foot still reaches (leg by leg: the dog's short front legs lost their paws, which
-        # lifted 3 cm and slid at 1.2 m/s, when one stride number stood for all legs)
-        lunge = drv.reach_shift(min(0.05 * H, 0.35 * drv.stride_for(drv.stand_crouch + 0.6 * drv.crouch)), drv.stand_crouch + 0.6 * drv.crouch)
-        back = -drv.reach_shift(-min(0.03 * H, 0.35 * drv.stride_for(drv.stand_crouch)), drv.stand_crouch)
-        return {'root_offset': (0, -drv.stand_crouch - 0.6 * drv.crouch * snap, -back * wind + lunge * snap),
-                'body_rot': ax(X, (-6 * wind + 4 * snap) * (0.0 if drv.plan == 'quadruped' else 1.0)),   # quadrupeds: front legs hang off the spine
+        use_body = 0.0 if drv.plan == 'quadruped' else 1.0
+        drop_w = drv.stand_crouch + 0.35 * drv.crouch
+        drop_s = drv.stand_crouch + 0.65 * drv.crouch
+        lunge = drv.reach_shift(min(0.06 * H, 0.35 * drv.stride_for(drop_s)), drop_s, body_rot=ax(X, 4 * use_body))
+        back = -drv.reach_shift(-min(0.04 * H, 0.35 * drv.stride_for(drop_w)), drop_w, body_rot=ax(X, -6 * use_body))
+        return {'root_offset': (0, -drv.stand_crouch - (0.35 * wind + 0.65 * snap) * drv.crouch, -back * wind + lunge * snap),
+                'body_rot': ax(X, (-6 * wind + 4 * snap) * use_body),
                 'head_rot': ax(X, -24 * wind + 34 * snap),
                 'abdomen_rot': [ax(X, -6 * wind + 8 * snap), ax(X, 4 * snap)],
                 'antenna_twitch': np.radians(-18) * wind + np.radians(12) * snap,
                 'jaw_open': 28 * wind + 6 * snap,
                 'feet': gait_feet(drv, 0.0, 0.0, 0.0, 1.0), 'wings': gw}
 
+    def arachnid_attack(t, T):
+        # Authentic spider threat-rear & fang/foreleg strike: rear 6 legs stay rock-solid planted while cephalothorax
+        # pitches up and front pair (leg_L1, leg_R1) rears high & wide, then lunges forward to slam fangs + forelegs.
+        rear = smoothstep(t / 0.34) * (1 - smoothstep((t - 0.34) / 0.11))
+        strike = smoothstep((t - 0.34) / 0.11) * (1 - smoothstep((t - 0.60) / 0.42))
+        rear_legs = {e['name'] for e, _ in drv.legs if not e['name'].endswith('1')}
+        drop_r = drv.stand_crouch + 0.45 * drv.crouch
+        drop_s = drv.stand_crouch + 0.75 * drv.crouch
+        b_rear = ax(X, -12.0)
+        b_strk = ax(X, 9.0)
+        back_z = drv.reach_shift(-0.10 * reach, drop=drop_r, body_rot=b_rear, planted=rear_legs)
+        fwd_z = drv.reach_shift(0.22 * reach, drop=drop_s, body_rot=b_strk, planted=rear_legs)
+        # Verify body pitch itself fits at zero Z shift; attenuate pitch if rear legs are near full extension
+        b_scale = 1.0 if abs(fwd_z) > 1e-4 or abs(back_z) > 1e-4 else 0.35
+        feet = front_free(gait_feet(drv, 0.0, 0.0, 0.0, 1.0))
+        for e, _ in drv.legs:
+            if e['name'].endswith('1'):
+                tip = drv.rest_tip[e['name']].copy()
+                sgn = 1.0 if e['side'] == 'L' else -1.0
+                p_rear = tip + np.array([sgn * 0.06 * reach, 0.46 * H, 0.08 * reach])
+                p_strk = np.array([tip[0] * 0.58, max(tip[1], 0.0) + 0.02 * H, tip[2] + 0.24 * reach])
+                feet[e['name']] = tip + (p_rear - tip) * rear + (p_strk - tip) * strike
+        return {'root_offset': (0.0, -drv.stand_crouch - (0.45 * rear + 0.75 * strike) * drv.crouch, back_z * rear + fwd_z * strike),
+                'body_rot': ax(X, (-12.0 * rear + 9.0 * strike) * b_scale),
+                'head_rot': ax(X, -16.0 * rear + 26.0 * strike),
+                'abdomen_rot': [ax(X, 10.0 * rear - 7.0 * strike), ax(X, 5.0 * rear - 4.0 * strike)],
+                'antenna_twitch': np.radians(-20) * rear + np.radians(16) * strike,
+                'jaw_open': 28.0 * rear + 10.0 * strike,
+                'body_floor': 0.01 * H,
+                'feet': feet, 'wings': gw}
+
     def sting(t, T):
-        # short wind-up (sit back, abdomen up), a fast jab with the abdomen swung down and forward from the waist so
-        # the tip thrusts out under the head, a short hold, recovery; feet stay planted
-        wind = smoothstep(t / 0.30) * (1 - smoothstep((t - 0.30) / 0.08))
-        jab = smoothstep((t - 0.30) / 0.10) * (1 - smoothstep((t - 0.58) / 0.42))
-        lunge = smoothstep((t - 0.30) / 0.10) * (1 - smoothstep((t - 0.50) / 0.35))
-        return {'root_offset': (0, -drv.stand_crouch - 0.6 * drv.crouch * jab, -0.04 * H * wind + 0.04 * H * lunge),
-                'body_rot': ax(X, -6 * wind + 8 * jab),
+        # Scorpion (arachnid): whips segmented stinger tail UP and OVER the carapace in a smooth C-arch (no acute Z-kink).
+        # Wasp / Hornet (insect): curls abdomen down and forward under the thorax. Planted feet reach-clamped.
+        wind = smoothstep(t / 0.28) * (1 - smoothstep((t - 0.28) / 0.10))
+        jab = smoothstep((t - 0.28) / 0.14) * (1 - smoothstep((t - 0.68) / 0.42))
+        drop_w = drv.stand_crouch + 0.40 * drv.crouch
+        drop_j = drv.stand_crouch + 0.70 * drv.crouch
+        back_z = drv.reach_shift(-0.04 * H, drop=drop_w, body_rot=ax(X, -5.0))
+        fwd_z = drv.reach_shift(0.05 * H, drop=drop_j, body_rot=ax(X, 7.0))
+        b_sc = 1.0 if (abs(back_z) > 1e-4 or abs(fwd_z) > 1e-4) else 0.25
+        if drv.plan == 'arachnid':
+            abd_rot = [ax(X, -8 * wind + 30 * jab), ax(X, -6 * wind + 28 * jab), ax(X, -4 * wind + 24 * jab)]
+        else:
+            abd_rot = [ax(X, 14 * wind - 48 * jab), ax(X, 6 * wind - 26 * jab), ax(X, -12 * jab)]
+        return {'root_offset': (0, -drv.stand_crouch - (0.40 * wind + 0.70 * jab) * drv.crouch, back_z * wind + fwd_z * jab),
+                'body_rot': ax(X, (-5 * wind + 7 * jab) * b_sc),
                 'head_rot': ax(X, -6 * wind + 10 * jab),
-                'abdomen_rot': [ax(X, 14 * wind - 50 * jab), ax(X, 6 * wind - 28 * jab), ax(X, -12 * jab)],
+                'abdomen_rot': abd_rot,
+                'arm_yaw': {e['side']: 14 * wind - 22 * jab for e, _ in drv.arms},
+                'forearm_yaw': {e['side']: 10 * wind - 24 * jab for e, _ in drv.arms},
                 'antenna_twitch': np.radians(-15) * wind + np.radians(10) * jab,
                 'feet': gait_feet(drv, 0.0, 0.0, 0.0, 1.0), 'wings': gw}
 
     def claw_strike(t, T):
-        # pincered creatures (crab, scorpion / arachnid with pincers): rear claws wide & open, lunge & snap pincers inward
+        # Pincered creatures (crab, scorpion): open claws wide laterally (+Y yaw outward) and slightly raised on wind-up,
+        # then lunge forward and snap both pincers sharply INWARD horizontally across the strike zone!
         wind = smoothstep(t / 0.32) * (1 - smoothstep((t - 0.32) / 0.10))
-        snap = smoothstep((t - 0.32) / 0.10) * (1 - smoothstep((t - 0.62) / 0.42))
-        lunge = drv.reach_shift(min(0.06 * H, 0.35 * drv.stride_for(drv.stand_crouch + 0.5 * drv.crouch)),
-                                drv.stand_crouch + 0.5 * drv.crouch)
-        return {'root_offset': (0, -drv.stand_crouch - 0.5 * drv.crouch * snap, -0.4 * lunge * wind + lunge * snap),
-                'body_rot': mx.q_mul(ax(X, -7 * wind + 6 * snap), ax(Y, 8 * wind - 10 * snap)),
+        snap = smoothstep((t - 0.32) / 0.10) * (1 - smoothstep((t - 0.64) / 0.40))
+        drop_s = drv.stand_crouch + 0.60 * drv.crouch
+        lunge = drv.reach_shift(min(0.08 * H, 0.40 * drv.stride_for(drop_s)), drop_s, body_rot=ax(X, 5.0))
+        back = drv.reach_shift(-0.4 * max(lunge, 0.02 * H), drv.stand_crouch + 0.35 * drv.crouch, body_rot=ax(X, -6.0))
+        b_sc = 1.0 if abs(lunge) > 1e-4 else 0.3
+        return {'root_offset': (0, -drv.stand_crouch - (0.35 * wind + 0.60 * snap) * drv.crouch, back * wind + lunge * snap),
+                'body_rot': mx.q_mul(ax(X, (-6 * wind + 5 * snap) * b_sc), ax(Y, (5 * wind - 7 * snap) * b_sc)),
                 'head_rot': ax(X, -10 * wind + 14 * snap),
-                'arm_swing': {e['side']: 28 * wind - 44 * snap for e, _ in drv.arms},
-                'arm_spread': {e['side']: 24 * wind - 18 * snap for e, _ in drv.arms},
-                'forearm_bend': {e['side']: 12 * wind + 46 * snap for e, _ in drv.arms},
+                'arm_swing': {e['side']: -14 * wind + 10 * snap for e, _ in drv.arms},
+                'arm_yaw': {e['side']: 30 * wind - 34 * snap for e, _ in drv.arms},
+                'forearm_yaw': {e['side']: 18 * wind - 44 * snap for e, _ in drv.arms},
+                'forearm_bend': {e['side']: 8 * wind - 6 * snap for e, _ in drv.arms},
                 'feet': gait_feet(drv, 0.0, 0.0, 0.0, 1.0), 'wings': gw}
 
     def swoop(t, T):
@@ -1211,38 +1290,48 @@ def standard_clips(drv, ground_wings='hidden'):
         climb = smoothstep(t / 0.28) * (1 - smoothstep((t - 0.28) / 0.12))
         dive = smoothstep((t - 0.28) / 0.16) * (1 - smoothstep((t - 0.68) / 0.38))
         f = 2 * np.pi * flap_hz * t
-        return {'root_offset': (0, hover_h + 0.18 * H * climb - 0.36 * H * dive, -0.08 * H * climb + 0.22 * H * dive),
-                'body_rot': ax(X, -16 * climb + 28 * dive),
-                'head_rot': ax(X, -8 * climb + 18 * dive),
+        return {'root_offset': (0, hover_h + 0.18 * H * climb - 0.34 * H * dive, -0.08 * H * climb + 0.24 * H * dive),
+                'body_rot': ax(X, -16 * climb + 26 * dive),
+                'head_rot': ax(X, -8 * climb + 16 * dive),
                 'wings': {'scale': 1.0, 'spread': 1.0 - 0.35 * dive,
                           'flap': np.radians(45) * np.sin(f) * (1.0 - 0.5 * dive) + np.radians(24) * dive,
                           'twist': np.radians(20) * np.cos(f)},
-                'fold': 1.0 - 0.65 * dive}
+                'fold': 1.0 - 0.60 * dive, 'body_floor': 0.08 * H}
 
     def serpent_slither(amp_deg, wave_step, head_sway_deg):
         n_abd = max(1, len(drv.abd))
         def fn(t, T):
             w = 2 * np.pi * (t / T)
-            # Traveling lateral S-wave propagating head -> tail, head counter-stabilized toward +Z
-            abd_r = [ax(Y, amp_deg * (0.65 + 0.55 * (k / max(n_abd - 1, 1))) * np.sin(w - wave_step * (k + 1)))
+            # Traveling lateral S-wave propagating head -> tail along the ground, head counter-stabilized toward +Z
+            abd_r = [ax(Y, amp_deg * (0.55 + 0.60 * (k / max(n_abd - 1, 1))) * np.sin(w - wave_step * (k + 1)))
                      for k in range(n_abd)]
-            body_yaw = 0.45 * amp_deg * np.sin(w)
+            body_yaw = 0.42 * amp_deg * np.sin(w)
             return {'root_offset': (0.06 * H * np.sin(w), 0.0, 0.0),
                     'body_rot': ax(Y, body_yaw),
-                    'head_rot': ax(Y, -0.82 * body_yaw + head_sway_deg * np.sin(w + 0.4)),
-                    'abdomen_rot': abd_r, 'wings': gw}
+                    'head_rot': ax(Y, -0.85 * body_yaw + head_sway_deg * np.sin(w + 0.4)),
+                    'abdomen_rot': abd_r, 'body_floor': 0.01 * H, 'wings': gw}
         return fn
 
     def serpent_strike(t, T):
+        # Cobra / viper strike: rears front hood steeply (`-42 deg`), coils mid-body into a deep horizontal S-spring
+        # while keeping lower tail flat on the ground (`abdomen_01` counter-pitches `-hood_deg`), then uncoils forward!
         n_abd = max(1, len(drv.abd))
-        coil = smoothstep(t / 0.34) * (1 - smoothstep((t - 0.34) / 0.08))
-        snap = smoothstep((t - 0.34) / 0.09) * (1 - smoothstep((t - 0.58) / 0.40))
-        abd_r = [ax(Y, ((-1) ** k) * (28 * coil - 6 * snap)) for k in range(n_abd)]
-        return {'root_offset': (0.0, 0.08 * H * coil + 0.04 * H * snap, -0.14 * H * coil + 0.28 * H * snap),
-                'body_rot': ax(X, -18 * coil + 12 * snap),
-                'head_rot': ax(X, 16 * coil + 24 * snap),
-                'jaw_open': 22 * coil + 32 * snap,
-                'abdomen_rot': abd_r, 'wings': gw}
+        coil = smoothstep(t / 0.36) * (1 - smoothstep((t - 0.36) / 0.10))
+        snap = smoothstep((t - 0.36) / 0.11) * (1 - smoothstep((t - 0.66) / 0.38))
+        hood_deg = -42.0 * coil - 10.0 * snap
+        L_span = max(H, float(np.ptp([w[2, 3] for w in drv._Wr])))
+        abd_r = []
+        for k in range(n_abd):
+            # Progressive horizontal S-coil that straightens violently on strike
+            phase_k = 1.15 * k
+            yaw_k = ax(Y, (42.0 * coil - 6.0 * snap) * np.sin(phase_k + 0.9))
+            abd_r.append(mx.q_mul(yaw_k, ax(X, -hood_deg)) if k == 0 else yaw_k)
+        return {'root_offset': (0.0, 0.15 * L_span * coil + 0.06 * L_span * snap, 0.0),
+                'body_offset': np.array([0.0, -0.10 * L_span * coil + 0.24 * L_span * snap, 0.0]),
+                'body_rot': ax(X, hood_deg),
+                'head_rot': ax(X, -hood_deg + 14.0 * snap),
+                'jaw_open': 24 * coil + 36 * snap,
+                'abdomen_rot': abd_r, 'body_floor': 0.01 * H, 'wings': gw}
 
     def front_free(feet):                                        # the front pair rises with the body (forelegs up)
         out = dict(feet); out['_stance'] = set(feet['_stance'])
@@ -1330,18 +1419,25 @@ def standard_clips(drv, ground_wings='hidden'):
         walk = serpent_slither(22.0, 0.85, 3.0)
         run = serpent_slither(32.0, 0.95, 4.0)
     else:
-        walk_T, walk_duty = 1.0, 0.55; walk_stride = min(0.55 * reach, 0.8 * drv.max_stride)
-        run_T, run_duty = 0.6, 0.45; run_stride = min(0.9 * reach, 0.85 * drv.stride_for(drv.run_crouch))
+        walk_bob, run_bob = 0.008, 0.012
+        walk_T, walk_duty = 1.0, 0.55
+        walk_stride = min(0.55 * reach, 0.85 * drv.max_stride)
+        run_T, run_duty = 0.6, 0.45
+        run_stride = min(0.9 * reach, 0.88 * drv.stride_for(drv.run_crouch))
         claw_amp = 14.0 if (drv.plan in ('crab', 'arachnid') and drv.arms) else 0.0
         claw_fore = 24.0 if claw_amp else 0.0
-        walk = walker(walk_stride, 0.10 * H, walk_duty, 0.008, 2.0, 5, drv.crouch, arm_amp=claw_amp, fore=claw_fore)
-        run = walker(run_stride, 0.12 * H, run_duty, 0.012, 7.0, 3, drv.run_crouch, arm_amp=claw_amp * 1.3, fore=claw_fore)
+        walk = walker(walk_stride, 0.10 * H, walk_duty, walk_bob, 2.0, 5, drv.crouch, arm_amp=claw_amp, fore=claw_fore)
+        run = walker(run_stride, 0.12 * H, run_duty, run_bob, 7.0, 3, drv.run_crouch, arm_amp=claw_amp * 1.3, fore=claw_fore)
     gait = {'insect': 'alternating gait (tripod for six legs)', 'arachnid': 'eight-leg alternating tetrapod gait',
             'quadruped': 'trot (diagonal pairs)', 'biped': 'walk, arms swing',
             'crab': 'alternating scuttling gait, claws sway', 'serpent': 'traveling lateral S-wave slither, head stabilized',
             'bird': 'bipedal walk, wings fold'}.get(drv.plan, 'alternating gait')
-    atk_fn = serpent_strike if (drv.plan == 'serpent' or not drv.legs) else bite
-    atk_note = 'coil back into S-bend, explosive forward strike and recover' if (drv.plan == 'serpent' or not drv.legs) else 'bite: rear back head up, lunge and snap the head down, recover'
+    if drv.plan == 'serpent' or not drv.legs:
+        atk_fn, atk_len, atk_note = serpent_strike, 1.05, 'hood rear into S-coil, explosive horizontal strike and recover'
+    elif drv.plan == 'arachnid':
+        atk_fn, atk_len, atk_note = arachnid_attack, 1.05, 'threat-rear forelegs and cephalothorax, lunge and slam fangs + forelegs'
+    else:
+        atk_fn, atk_len, atk_note = bite, 1.0, 'bite: rear back head up, lunge and snap the head down, recover'
     clips = [
         ClipDef('idle', 2.4, idle, True, 0.0, 'breathing, head looks around, feet planted'),
         ClipDef('walk', walk_T, walk, True, walk_stride / (walk_duty * walk_T), gait + ', feet planted in stance'),
@@ -1350,9 +1446,9 @@ def standard_clips(drv, ground_wings='hidden'):
         ClipDef('takeoff', 0.8, takeoff, False, 0.0, 'wings grow back in 0.25 s while the body lifts'),
         ClipDef('land', 0.8, land, False, 0.0, 'body comes down, wings shrink away in the last 0.25 s'),
         ClipDef('swoop', 1.1, swoop, False, 0.0, 'aerial dive strike with wings swept back and talons extended'),
-        ClipDef('attack', 1.0, atk_fn, False, 0.0, atk_note),
+        ClipDef('attack', atk_len, atk_fn, False, 0.0, atk_note),
         ClipDef('claw_strike', 1.1, claw_strike, False, 0.0, 'claws open wide, lunge and snap pincers inward'),
-        ClipDef('sting', 1.2, sting, False, 0.0, 'sting: wind-up, fast jab with the abdomen swung under and forward, recover'),
+        ClipDef('sting', 1.2, sting, False, 0.0, 'sting: wind-up, fast jab with the stinger / abdomen, recover'),
     ]
     if drv.plan == 'biped':                     # knockdowns and get-ups (motionlab/moves.py)
         from .moves import biped_moves, moving_jumps, dance_moves
@@ -1362,12 +1458,28 @@ def standard_clips(drv, ground_wings='hidden'):
     return [c for c in clips if clip_fits(drv, c.name)]
 
 
+def _arachnid_has_stinger(drv):
+    """True when an arachnid is scorpion-like (has pincer arms or a raised/segmented stinger tail) rather than a round-bellied spider."""
+    if drv.arms or len(drv.abd) >= 4:
+        return True
+    if not drv.abd:
+        return False
+    r = drv.rig
+    body_y = float(r.Wrest[r.b(drv.map['body'])][1, 3])
+    last_nm = r.names[drv.abd[-1]]
+    tail_y = float(r.rest_tail.get(last_nm, r.Wrest[drv.abd[-1]][:3, 3])[1])
+    return tail_y > body_y + 0.14 * r.height
+
+
 def clip_fits(drv, name):
-    """Which clips make sense for this body: flight needs wings, the sting an insect/arachnid abdomen,
+    """Which clips make sense for this body: flight needs wings, sting an insect abdomen or scorpion stinger,
     claw_strike pincered arms, swoop a winged bird, bite/strike non-bipeds."""
     if name in ('hover', 'takeoff', 'land'): return bool(drv.wings)
     if name == 'swoop': return drv.plan == 'bird' and bool(drv.wings)
-    if name == 'sting': return drv.plan in ('insect', 'arachnid') and bool(drv.abd)
+    if name == 'sting':
+        if drv.plan == 'insect': return bool(drv.abd)
+        if drv.plan == 'arachnid': return bool(drv.abd) and _arachnid_has_stinger(drv)
+        return False
     if name == 'claw_strike': return drv.plan in ('crab', 'arachnid') and bool(drv.arms)
     if name == 'attack': return drv.plan != 'biped'
     return True

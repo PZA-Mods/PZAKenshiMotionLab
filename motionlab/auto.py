@@ -534,6 +534,8 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
         own = weapon_arm.from_source(clip, m.skeleton, cur)
     elif held:      # a sheet: the right arm chosen again for the weapon where the sheet has it, inside its joint limits
         report["weapon_arm"] = weapon_arm.settle(clip, m.skeleton, target=held)
+        if synth_spec is not None and two_hands != "always":
+            report["offhand_arm"] = weapon_arm.settle_offhand(clip, m.skeleton)
 
     roles_ = reference.roles(m.skeleton)
     # Stage 7: Layer 2 Recursive Anatomy Critic & Wrist/Elbow Repair
@@ -608,6 +610,17 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     if hinges:      # last of all: no later step may turn a thigh, shin, upper arm or forearm
         from . import hinge
         report["hinges"] = hinge.repair_clip(clip, m.skeleton)
+        # Keep the non-weapon left wrist inside its anatomical manifold if hinge unrolling shifted it
+        if synth_spec is not None and two_hands != "always" and "l_hand" in roles_:
+            from . import weapon_arm
+            bi_lh = roles_["l_hand"]
+            if bi_lh in clip.tracks and "r" in clip.tracks[bi_lh]:
+                pri_r = ac.load_prior()["roles"]
+                rest_lh = mx.q_to_m3(m.skeleton.rest_q[bi_lh])
+                lim_lh = ac._role_bounds("l_hand", pri_r, 0.0)
+                rels = np.array([mx.q_to_m3(mx.norm(q)) for q in clip.tracks[bi_lh]["r"]])
+                clamped = weapon_arm._inside(rels, rest_lh, lim_lh)
+                clip.tracks[bi_lh]["r"] = amor.unroll_quaternions(np.array([mx.m3_to_q(M) for M in clamped]))
 
     # Automatic FCS Combat Technique Classification (+ closed-loop beat choreographer feedback for .move.json)
     from . import combat_eval

@@ -515,19 +515,32 @@ function parseGLB(buf) {
     t: nd.translation ? nd.translation.slice() : [0,0,0],
     r: nd.rotation ? nd.rotation.slice() : [0,0,0,1],
     s: nd.scale ? nd.scale.slice() : [1,1,1],
+    tailWorld: (nd.extras && nd.extras.motionlab_tail) ? nd.extras.motionlab_tail.slice() : null,
+    tailLen: 0,
     children: nd.children || [],
     parent: -1
   }));
   nodes.forEach((n, i) => n.children.forEach(c => nodes[c].parent = i));
-  // Topo order
+  // Topo order + rest world matrices so leaf bones know their exact tail length along local +Y
   const order = [], seen = new Set();
   function visit(i){ if(seen.has(i))return; if(nodes[i].parent>=0)visit(nodes[i].parent); seen.add(i); order.push(i); }
   for(let i=0;i<nodes.length;i++) visit(i);
+  const Wrest = new Array(nodes.length);
+  for(const ni of order){
+    const nd = nodes[ni], L = trsMat4(nd.t, nd.r, nd.s);
+    Wrest[ni] = nd.parent >= 0 ? mulMat4(Wrest[nd.parent], L) : L;
+  }
+  for(let i=0;i<nodes.length;i++){
+    const nd = nodes[i], hx = Wrest[i][12], hy = Wrest[i][13], hz = Wrest[i][14];
+    if(nd.tailWorld){
+      nd.tailLen = Math.hypot(nd.tailWorld[0]-hx, nd.tailWorld[1]-hy, nd.tailWorld[2]-hz);
+    }
+  }
 
   const mNodeIdx = (js.nodes||[]).findIndex(n => n.mesh !== undefined && n.skin !== undefined);
   const pickIdx = mNodeIdx >= 0 ? mNodeIdx : (js.nodes||[]).findIndex(n => n.mesh !== undefined);
-  let posList=[], nrmList=[], jntList=[], wgtList=[], idxList=[], vBase=0;
-  let baseColor = [0.78, 0.74, 0.68];
+  let posList=[], nrmList=[], uvList=[], jntList=[], wgtList=[], idxList=[], vBase=0;
+  let baseColor = [0.78, 0.72, 0.64], texBlobUrl = null;
   if (pickIdx >= 0) {
     const mesh = js.meshes[js.nodes[pickIdx].mesh];
     for (const prim of mesh.primitives) {
@@ -535,21 +548,31 @@ function parseGLB(buf) {
       const P = readAcc(prim.attributes.POSITION);
       const nv = P.length / 3;
       const N = prim.attributes.NORMAL !== undefined ? readAcc(prim.attributes.NORMAL) : new Float32Array(nv*3);
+      const UV = prim.attributes.TEXCOORD_0 !== undefined ? readAcc(prim.attributes.TEXCOORD_0) : new Float32Array(nv*2);
       const J = prim.attributes.JOINTS_0 !== undefined ? readAcc(prim.attributes.JOINTS_0) : new Uint32Array(nv*4);
       const W = prim.attributes.WEIGHTS_0 !== undefined ? readAcc(prim.attributes.WEIGHTS_0) : new Float32Array(nv*4);
       const I = prim.indices !== undefined ? readAcc(prim.indices) : Uint32Array.from({length:nv},(_,k)=>k);
-      posList.push(P); nrmList.push(N); jntList.push(J); wgtList.push(W);
+      posList.push(P); nrmList.push(N); uvList.push(UV); jntList.push(J); wgtList.push(W);
       const shifted = new Uint32Array(I.length);
       for(let k=0;k<I.length;k++) shifted[k] = I[k] + vBase;
       idxList.push(shifted); vBase += nv;
       if (prim.material !== undefined && js.materials && js.materials[prim.material]) {
-        const f = (js.materials[prim.material].pbrMetallicRoughness || {}).baseColorFactor;
-        if (f) baseColor = [f[0], f[1], f[2]];
+        const pbr = js.materials[prim.material].pbrMetallicRoughness || {};
+        if (pbr.baseColorFactor) baseColor = [pbr.baseColorFactor[0], pbr.baseColorFactor[1], pbr.baseColorFactor[2]];
+        if (!texBlobUrl && pbr.baseColorTexture && js.textures && js.images) {
+          const ti = js.textures[pbr.baseColorTexture.index];
+          const im = ti && js.images[ti.source];
+          if (im && im.bufferView !== undefined) {
+            const bv = js.bufferViews[im.bufferView];
+            const bytes = new Uint8Array(buf, binOff + (bv.byteOffset || 0), bv.byteLength);
+            texBlobUrl = URL.createObjectURL(new Blob([bytes], {type: im.mimeType || "image/png"}));
+          }
+        }
       }
     }
   }
   function cat(arrs, Ctor){ const n=arrs.reduce((s,a)=>s+a.length,0), o=new Ctor(n); let p=0; for(const a of arrs){o.set(a,p);p+=a.length;} return o; }
-  const pos = cat(posList, Float32Array), nrm = cat(nrmList, Float32Array);
+  const pos = cat(posList, Float32Array), nrm = cat(nrmList, Float32Array), uvs = cat(uvList, Float32Array);
   const jnt = cat(jntList, Uint32Array), wgt = cat(wgtList, Float32Array), tris = cat(idxList, Uint32Array);
 
   let joints = [], ibm = [];
@@ -584,7 +607,23 @@ function parseGLB(buf) {
   const height = (maxY > minY) ? (maxY - minY) : 1.0;
   const span = (maxX > minX) ? Math.hypot(maxX - minX, height, maxZ - minZ) : 2.0;
   const center = [(minX+maxX)*0.5 || 0, (minY+maxY)*0.45 || 0.5, (minZ+maxZ)*0.5 || 0];
-  return {nodes, order, joints, ibm, pos, nrm, jnt, wgt, tris, clips, baseColor, height, span, center, skinnedPos: new Float32Array(pos), skinnedNrm: new Float32Array(nrm)};
+  const scObj = {nodes, order, joints, ibm, pos, nrm, uvs, jnt, wgt, tris, clips, baseColor, height, span, center,
+                 glTex: null, hasTex: false, skinnedPos: new Float32Array(pos), skinnedNrm: new Float32Array(nrm)};
+  if (texBlobUrl && gl) {
+    const img = new Image();
+    img.onload = () => {
+      const tx = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tx);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      scObj.glTex = tx; scObj.hasTex = true;
+      URL.revokeObjectURL(texBlobUrl);
+    };
+    img.src = texBlobUrl;
+  }
+  return scObj;
 }
 
 function sampleScene(sc, clipName, timeS) {
@@ -659,30 +698,41 @@ function compileProg(vsSrc, fsSrc) {
 const meshProg = gl ? compileProg(`#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNrm;
+layout(location=2) in vec2 aUv;
 uniform mat4 uVP;
 uniform vec3 uOffset;
-out vec3 vNrm; out vec3 vPos;
+out vec3 vNrm; out vec3 vPos; out vec2 vUv;
 void main(){
   vec3 wp = aPos + uOffset;
-  vPos = wp; vNrm = aNrm;
+  vPos = wp; vNrm = aNrm; vUv = aUv;
   gl_Position = uVP * vec4(wp, 1.0);
 }`, `#version 300 es
 precision highp float;
-in vec3 vNrm; in vec3 vPos;
-uniform vec3 uEye; uniform vec3 uColor; uniform float uAlpha;
+in vec3 vNrm; in vec3 vPos; in vec2 vUv;
+uniform vec3 uEye; uniform vec3 uColor; uniform float uAlpha; uniform float uHeight;
+uniform int uHasTex; uniform sampler2D uTex;
 out vec4 fragColor;
 void main(){
   vec3 N = normalize(vNrm);
   vec3 V = normalize(uEye - vPos);
   if (dot(N, V) < 0.0) N = -N;
+  vec3 albedo = uColor;
+  if (uHasTex == 1) albedo *= texture(uTex, vUv).rgb;
+  else {
+    float groundAo = smoothstep(-0.02, 0.28 * max(uHeight, 0.35), vPos.y);
+    albedo *= (0.76 + 0.24 * groundAo);
+  }
   vec3 Lkey = normalize(vec3(0.48, 0.82, 0.55));
-  vec3 Lrim = normalize(vec3(-0.55, 0.45, -0.75));
+  vec3 Lfill = normalize(vec3(-0.65, 0.25, 0.40));
+  vec3 Lrim = normalize(vec3(-0.45, 0.52, -0.75));
   float key = max(dot(N, Lkey), 0.0);
+  float fill = max(dot(N, Lfill), 0.0);
   float hemi = 0.5 + 0.5 * N.y;
-  float rim = pow(1.0 - max(dot(N, V), 0.0), 2.6) * max(dot(N, Lrim), 0.0);
+  float rim = pow(1.0 - max(dot(N, V), 0.0), 2.5) * max(dot(N, Lrim), 0.0);
   vec3 H = normalize(Lkey + V);
-  float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.22;
-  vec3 lit = uColor * (0.24 + 0.16 * hemi + 0.68 * key) + vec3(0.95,0.88,0.80)*spec + vec3(0.32,0.52,0.75)*rim*0.42;
+  float spec = pow(max(dot(N, H), 0.0), 34.0) * 0.24;
+  vec3 lit = albedo * (0.20 + 0.16 * hemi + 0.70 * key + 0.14 * fill)
+           + vec3(0.96,0.90,0.82)*spec + vec3(0.35,0.58,0.82)*rim*0.44;
   fragColor = vec4(lit, uAlpha);
 }`) : null;
 
@@ -691,7 +741,7 @@ layout(location=0) in vec3 aPos;
 layout(location=1) in vec4 aCol;
 uniform mat4 uVP;
 out vec4 vCol;
-void main(){ vCol = aCol; gl_Position = uVP * vec4(aPos, 1.0); gl_PointSize = 7.0; }`,
+void main(){ vCol = aCol; gl_Position = uVP * vec4(aPos, 1.0); gl_PointSize = 5.5; }`,
 `#version 300 es
 precision highp float;
 in vec4 vCol; out vec4 fragColor;
@@ -703,7 +753,7 @@ let showMesh = true, showBones = true, showPhysics = true, showTrail = true, sho
 let ribbonTrail = []; // [{base, tip}]
 
 const vaoMesh = gl ? gl.createVertexArray() : null;
-const bufPos = gl ? gl.createBuffer() : null, bufNrm = gl ? gl.createBuffer() : null, bufIdx = gl ? gl.createBuffer() : null;
+const bufPos = gl ? gl.createBuffer() : null, bufNrm = gl ? gl.createBuffer() : null, bufUv = gl ? gl.createBuffer() : null, bufIdx = gl ? gl.createBuffer() : null;
 const vaoLine = gl ? gl.createVertexArray() : null, bufLine = gl ? gl.createBuffer() : null;
 
 function bindToggle(id, getter, setter) {
@@ -819,7 +869,7 @@ if (LIVE_API) {
   };
 }
 
-function drawMeshScene(sc, vp, eye, color, alpha, offset=[0,0,0]) {
+function drawMeshScene(sc, vp, eye, color, alpha, offset=[0,0,0], allowTex=true) {
   if (!sc || !sc.tris.length) return;
   gl.useProgram(meshProg);
   gl.bindVertexArray(vaoMesh);
@@ -827,15 +877,29 @@ function drawMeshScene(sc, vp, eye, color, alpha, offset=[0,0,0]) {
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
   gl.bindBuffer(gl.ARRAY_BUFFER, bufNrm); gl.bufferData(gl.ARRAY_BUFFER, sc.skinnedNrm, gl.DYNAMIC_DRAW);
   gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufUv); gl.bufferData(gl.ARRAY_BUFFER, sc.uvs, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bufIdx); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, sc.tris, gl.DYNAMIC_DRAW);
   gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, "uVP"), false, vp);
   gl.uniform3fv(gl.getUniformLocation(meshProg, "uEye"), eye);
   gl.uniform3fv(gl.getUniformLocation(meshProg, "uColor"), color);
   gl.uniform3fv(gl.getUniformLocation(meshProg, "uOffset"), offset);
   gl.uniform1f(gl.getUniformLocation(meshProg, "uAlpha"), alpha);
+  gl.uniform1f(gl.getUniformLocation(meshProg, "uHeight"), sc.height || 1.0);
+  const useTx = (allowTex && sc.hasTex && sc.glTex) ? 1 : 0;
+  gl.uniform1i(gl.getUniformLocation(meshProg, "uHasTex"), useTx);
+  if (useTx) {
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sc.glTex);
+    gl.uniform1i(gl.getUniformLocation(meshProg, "uTex"), 0);
+  }
   if (alpha < 0.99) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); }
   gl.drawElements(gl.TRIANGLES, sc.tris.length, gl.UNSIGNED_INT, 0);
   if (alpha < 0.99) gl.disable(gl.BLEND);
+}
+
+function pushPoint(arr, a, col) {
+  arr.push(a[0],a[1],a[2], col[0],col[1],col[2],col[3]);
 }
 
 function pushLine(arr, a, b, col) {
@@ -894,7 +958,7 @@ function tick(now) {
     const vp = mulMat4(perspMat4(36 * Math.PI / 180, cw / ch, 0.05, 80.0), lookAtMat4(eye, camTarget, [0,1,0]));
 
     // 1. Metric 0.5m Floor Grid
-    const lines = [], ribbonTris = [];
+    const lines = [], ribbonTris = [], jointPts = [];
     const floorY = (TELEMETRY && TELEMETRY.floor_y !== undefined) ? TELEMETRY.floor_y : 0.0;
     for (let g = -6; g <= 6; g++) {
       const v = g * 0.5, c = g === 0 ? [0.34,0.39,0.48,0.85] : [0.20,0.23,0.29,0.55];
@@ -918,12 +982,12 @@ function tick(now) {
       drawSparkline(fIdx, totalF);
 
       const WA = sampleScene(sceneA, activeClip, curTime);
-      if (showMesh) drawMeshScene(sceneA, vp, eye, sceneA.baseColor, 1.0);
+      if (showMesh) drawMeshScene(sceneA, vp, eye, sceneA.baseColor, 1.0, [0,0,0], true);
 
       if (sceneB && showGhost) {
         const bClip = sceneB.clips[activeClip] ? activeClip : Object.keys(sceneB.clips)[0];
         sampleScene(sceneB, bClip, curTime);
-        drawMeshScene(sceneB, vp, eye, [0.48, 0.56, 1.0], 0.36);
+        drawMeshScene(sceneB, vp, eye, [0.48, 0.56, 1.0], 0.36, [0,0,0], false);
       }
 
       // Sword-arc 3D ribbon trail (Bip01 Prop2 local +Y blade)
@@ -947,49 +1011,76 @@ function tick(now) {
         }
       }
 
-      // Skeleton Heatmap Overlay
+      // Clean Anatomical Skeleton Heatmap Overlay (full leaf bone tips + subtle socket links, no root-floor spike)
       let worstH = 0;
       const hMap = (TELEMETRY && TELEMETRY.hinge_off_deg) || {};
+      const jointSet = new Set(sceneA.joints);
       for (const ji of sceneA.joints) {
         const nd = sceneA.nodes[ji];
+        if (nd.name === "root" || nd.name === "Bip01" || nd.name.includes("Footsteps")) continue;
         const herr = (hMap[nd.name] && hMap[nd.name][fIdx]) || 0;
         if (herr > worstH) worstH = herr;
-        if (showBones && nd.parent >= 0 && sceneA.joints.includes(nd.parent)) {
-          const pA = [WA[nd.parent][12], WA[nd.parent][13], WA[nd.parent][14]];
-          const pB = [WA[ji][12], WA[ji][13], WA[ji][14]];
-          const col = herr > 2.0 ? [1.0,0.32,0.32,0.95] : herr > 0.5 ? [0.96,0.69,0.25,0.95] : [0.24,0.86,0.52,0.9];
-          pushLine(lines, pA, pB, col);
+        if (!showBones) continue;
+        const M = WA[ji];
+        const pHead = [M[12], M[13], M[14]];
+        const col = herr > 2.0 ? [1.0,0.32,0.32,0.95] : herr > 0.5 ? [0.96,0.69,0.25,0.95] : [0.26,0.88,0.54,0.92];
+        pushPoint(jointPts, pHead, col);
+        const jointKids = nd.children.filter(ci => jointSet.has(ci) && !sceneA.nodes[ci].name.includes("Prop"));
+        if (jointKids.length === 1) {
+          const kc = jointKids[0];
+          const pChild = [WA[kc][12], WA[kc][13], WA[kc][14]];
+          pushLine(lines, pHead, pChild, col);
+        } else if (nd.tailLen > 1e-4) {
+          const pTail = [pHead[0] + M[4]*nd.tailLen, pHead[1] + M[5]*nd.tailLen, pHead[2] + M[6]*nd.tailLen];
+          pushLine(lines, pHead, pTail, col);
+          if (jointKids.length === 0) pushPoint(jointPts, pTail, [0.39, 0.92, 0.78, 0.9]);
+          for (const kc of jointKids) {
+            const pChild = [WA[kc][12], WA[kc][13], WA[kc][14]];
+            pushLine(lines, pHead, pChild, [0.26, 0.72, 0.62, 0.28]);
+          }
+        } else {
+          for (const kc of jointKids) {
+            const pChild = [WA[kc][12], WA[kc][13], WA[kc][14]];
+            pushLine(lines, pHead, pChild, jointKids.length > 2 ? [0.26, 0.72, 0.62, 0.34] : col);
+          }
         }
       }
       document.getElementById("stHinge").textContent = `${worstH.toFixed(2)}°`;
 
-      // Cascadeur-style CoM, ZMP & Support Polygon Gizmos
+      // Cascadeur-style CoM, ZMP & Convex-Hull Support Polygon Gizmos
       if (TELEMETRY && TELEMETRY.com && TELEMETRY.com[fIdx]) {
         const com = TELEMETRY.com[fIdx], zmp = TELEMETRY.zmp[fIdx], zOut = TELEMETRY.zmp_outside_m[fIdx] || 0;
         document.getElementById("stZmp").textContent = `${(zOut*100).toFixed(1)} cm`;
         if (showPhysics) {
           const comGround = [com[0], floorY + 0.005, com[2]];
           pushLine(lines, com, comGround, [0.22, 0.82, 0.75, 0.85]);
-          const r = 0.05;
+          const r = 0.045;
           pushLine(lines, [com[0]-r,com[1],com[2]], [com[0]+r,com[1],com[2]], [0.22,0.82,0.75,1]);
           pushLine(lines, [com[0],com[1]-r,com[2]], [com[0],com[1]+r,com[2]], [0.22,0.82,0.75,1]);
           pushLine(lines, [com[0],com[1],com[2]-r], [com[0],com[1],com[2]+r], [0.22,0.82,0.75,1]);
           if (zmp) {
             const zCol = zOut > 0.04 ? [1.0,0.32,0.32,1] : [0.94,0.47,0.27,1];
-            pushLine(lines, [zmp[0]-0.05,floorY+0.008,zmp[1]], [zmp[0]+0.05,floorY+0.008,zmp[1]], zCol);
-            pushLine(lines, [zmp[0],floorY+0.008,zmp[1]-0.05], [zmp[0],floorY+0.008,zmp[1]+0.05], zCol);
+            pushLine(lines, [zmp[0]-0.045,floorY+0.008,zmp[1]], [zmp[0]+0.045,floorY+0.008,zmp[1]], zCol);
+            pushLine(lines, [zmp[0],floorY+0.008,zmp[1]-0.045], [zmp[0],floorY+0.008,zmp[1]+0.045], zCol);
           }
           const sup = (TELEMETRY.support && TELEMETRY.support[fIdx]) || [];
+          if (sup.length >= 3) {
+            const p0 = [sup[0][0], floorY + 0.003, sup[0][1]];
+            for (let i = 1; i + 1 < sup.length; i++) {
+              pushTri(ribbonTris, p0, [sup[i][0], floorY + 0.003, sup[i][1]], [sup[i+1][0], floorY + 0.003, sup[i+1][1]], [0.22, 0.82, 0.75, 0.09]);
+            }
+          }
           for (let i = 0; i < sup.length; i++) {
             const a = [sup[i][0], floorY + 0.006, sup[i][1]];
             const b = [sup[(i+1)%sup.length][0], floorY + 0.006, sup[(i+1)%sup.length][1]];
-            pushLine(lines, a, b, [0.22, 0.82, 0.75, 0.75]);
+            if (sup.length >= 2) pushLine(lines, a, b, [0.22, 0.82, 0.75, 0.82]);
+            pushPoint(jointPts, a, [0.22, 0.90, 0.82, 0.95]);
           }
         }
       }
     }
 
-    // Draw Ribbon Trail + Gizmo Lines
+    // Draw Ribbon Trail / Support Fill + Gizmo Lines + Joint Markers
     gl.useProgram(lineProg);
     gl.bindVertexArray(vaoLine);
     gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, "uVP"), false, vp);
@@ -1006,6 +1097,12 @@ function tick(now) {
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
       gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
       gl.drawArrays(gl.LINES, 0, lines.length / 7);
+      if (jointPts.length) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, bufLine); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(jointPts), gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+        gl.drawArrays(gl.POINTS, 0, jointPts.length / 7);
+      }
       gl.enable(gl.DEPTH_TEST);
     }
     gl.disable(gl.BLEND);

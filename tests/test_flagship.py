@@ -79,16 +79,55 @@ def make_unrigged_serpent():
     return m
 
 
+def make_unrigged_scorpion():
+    """Synthetic 8-legged scorpion mesh with 2 front pincers and a raised curved stinger tail."""
+    parts = [
+        _box_part((-0.20, 0.22, -0.34), (0.20, 0.44, 0.36)),   # carapace
+        _box_part((-0.13, 0.26, -0.78), (0.13, 0.44, -0.30)),  # tail base
+        _box_part((-0.09, 0.40, -1.04), (0.09, 0.78, -0.74)),  # raised stinger curve
+    ]
+    for z in (0.24, 0.07, -0.10, -0.27):
+        for sgn in (-1.0, 1.0):
+            x0, x1 = sorted((sgn * 0.18, sgn * 0.60))
+            parts.append(_box_part((x0, 0.26, z - 0.035), (x1, 0.33, z + 0.035)))
+            x_lo, x_hi = sorted((sgn * 0.54, sgn * 0.64))
+            parts.append(_box_part((x_lo, 0.0, z - 0.035), (x_hi, 0.31, z + 0.035)))
+    # 2 raised front pincers (classified as arms -> claw_strike + scorpion sting!)
+    for sgn in (-1.0, 1.0):
+        x0, x1 = sorted((sgn * 0.18, sgn * 0.50))
+        parts.append(_box_part((x0, 0.30, 0.32), (x1, 0.40, 0.98)))
+    vs, ts, off = [], [], 0
+    for v, t in parts:
+        vs.append(v); ts.append(t + off); off += len(v)
+    m = Model()
+    m.name = 'test_scorpion'
+    m.verts = np.vstack(vs)
+    m.tris = np.vstack(ts)
+    m.normals = np.tile([0.0, 1.0, 0.0], (len(m.verts), 1))
+    m.uvs = np.zeros((len(m.verts), 2))
+    m.parts = [{'material': None, 'tri_start': 0, 'tri_count': len(m.tris)}]
+    return m
+
+
 def test_new_creature_plans(tmp_dir):
-    # 1. Arachnid (auto-detected as arachnid from 8 legs!)
+    # 1a. 8-Leg Spider (auto-detected as arachnid from 8 legs; all legs hang from body, threat-rear attack, no tail sting)
     ar_glb = os.path.join(tmp_dir, 'arachnid.glb')
     gltf.write_glb(ar_glb, make_unrigged_arachnid())
     r_ar = pipeline.rig_file(ar_glb, os.path.join(tmp_dir, 'ar'), plan='auto', log=lambda *a: None, png=False)
     lm_ar = json.load(open(r_ar['landmarks'], encoding='utf-8'))
+    rm_ar = json.load(open(r_ar['motion'], encoding='utf-8'))
     assert r_ar['plan'] == 'arachnid', f"expected auto->arachnid, got {r_ar['plan']}"
     assert len(lm_ar['legs']) == 8, f"expected 8 arachnid legs, got {len(lm_ar['legs'])}"
-    assert 'sting' in r_ar['clips'] and 'walk' in r_ar['clips']
-    print('PASS arachnid auto-rig (8 legs, clips=%s)' % r_ar['clips'])
+    assert all(l['parent'] == 'body' for l in rm_ar['legs']), f"legs must parent to body: {rm_ar['legs']}"
+    assert set(r_ar['clips']) == {'idle', 'walk', 'run', 'attack'}, f"unexpected spider clips: {r_ar['clips']}"
+    print('PASS arachnid spider auto-rig (8 legs on body, clips=%s)' % r_ar['clips'])
+
+    # 1b. 8-Leg + 2-Pincer Scorpion (arachnid with pincer arms + overhead stinger -> claw_strike + sting)
+    sc_glb = os.path.join(tmp_dir, 'scorpion.glb')
+    gltf.write_glb(sc_glb, make_unrigged_scorpion())
+    r_sc = pipeline.rig_file(sc_glb, os.path.join(tmp_dir, 'sc'), plan='arachnid', log=lambda *a: None, png=False)
+    assert 'claw_strike' in r_sc['clips'] and 'sting' in r_sc['clips'], f"expected claw_strike & sting on scorpion: {r_sc['clips']}"
+    print('PASS arachnid scorpion auto-rig (clips=%s)' % r_sc['clips'])
 
     # 2. Serpent (auto-detected as serpent, multi-segment undulating spine!)
     sp_glb = os.path.join(tmp_dir, 'serpent.glb')

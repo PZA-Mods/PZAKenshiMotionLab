@@ -130,7 +130,12 @@ def biped_moves(drv):
             if g['tk'] > 0:                            # tucked: feet drawn up under the body, staggered for athletic tuck
                 tuck = pel + mx.q_rotate(turn, np.array([rest[0] - P0[0], -0.38 * L, 0.12 * L + 0.65 * stag_z]))
                 f = f * (1 - g['tk']) + tuck * g['tk']
-            f[1] = max(f[1], ankle[e['name']])
+            feet_follow = (s['fw'] > 0.5 and s['th'] < 0) or s['tk'] > 0.5
+            toe_lift = 0.15 * H0 * np.sin(np.radians(max(0.0, float(g['toe_pt'])))) if g['toe_pt'] > 0.5 else 0.0
+            if feet_follow:
+                toe_dy = float(mx.q_rotate(turn, np.array([0.0, -0.07 * H0, 0.15 * H0]))[1])
+                toe_lift = max(toe_lift, -toe_dy - ankle[e['name']] + 0.01 * H0)
+            f[1] = max(f[1], ankle[e['name']] + toe_lift)
             feet[e['name']] = f
             if abs(g['toe_pt']) > 0.5:
                 foot_delta[e['name']] = mx.q_axis_angle(X, np.radians(g['toe_pt']))
@@ -223,15 +228,15 @@ def biped_moves(drv):
 
     # Crisp combat dodge rolls (Elden Ring pace ~0.95 s, tight knee tuck, 80 deg spine curl, ground contact):
     # forward, backward (th: 0 -> -360), left (yaw +90 -> roll -> snap back), right (yaw -90 -> roll -> snap back).
-    def combat_roll_back_keys(T=0.95, trav=2.0 * H0):
+    def combat_roll_back_keys(T=1.05, trav=1.9 * H0):
         f = lambda x: x * T
         return [
             (0.0, st(arm=8, fore=20, spread=6), 'lin'),
-            (f(0.15), st(th=-22, py=0.66 * H0, pz=-0.08 * trav, arm=-35, fore=65, spread=12, spine=35, head=25), 'smooth'),
-            (f(0.32), st(th=-105, py=0.34 * H0, pz=-0.35 * trav, tk=0.85, arm=-55, fore=95, spread=14, spine=75, head=45), 'smooth'),
-            (f(0.50), st(th=-195, py=0.38 * H0, pz=-0.58 * trav, tk=1.0, arm=-65, fore=95, spread=12, spine=82, head=50), 'smooth'),
-            (f(0.68), st(th=-285, py=0.28 * H0, pz=-0.80 * trav, tk=0.9, arm=-45, fore=75, spread=16, spine=55, head=30), 'smooth'),
-            (f(0.84), st(th=-345, py=0.65 * H0, pz=-0.95 * trav, fa=-trav, arm=-25, fore=45, spread=14, spine=18, head=8), 'smooth'),
+            (f(0.16), st(th=-22, py=0.66 * H0, pz=-0.08 * trav, fa=-0.08 * trav, arm=-35, fore=65, spread=12, spine=35, head=25), 'smooth'),
+            (f(0.34), st(th=-105, py=0.34 * H0, pz=-0.35 * trav, fa=-0.35 * trav, tk=0.80, arm=-55, fore=95, spread=14, spine=75, head=45), 'smooth'),
+            (f(0.52), st(th=-195, py=0.36 * H0, pz=-0.58 * trav, fa=-0.60 * trav, tk=1.0, arm=-65, fore=95, spread=12, spine=82, head=50), 'smooth'),
+            (f(0.70), st(th=-285, py=0.26 * H0, pz=-0.80 * trav, fa=-0.84 * trav, tk=0.85, arm=-45, fore=75, spread=16, spine=55, head=30), 'smooth'),
+            (f(0.86), st(th=-345, py=0.64 * H0, pz=-0.95 * trav, fa=-0.96 * trav, tk=0.30, arm=-25, fore=45, spread=14, spine=18, head=8), 'smooth'),
             (T, st(th=-360, pz=-trav, fa=-trav, arm=8, fore=20, spread=6), 'smooth'),
         ]
 

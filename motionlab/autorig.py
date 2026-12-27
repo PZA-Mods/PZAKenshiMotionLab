@@ -342,7 +342,7 @@ def _analyse_frame(m, S, legs_bones, log, plan='insect'):
                 else: other.append(e)
             elif plan == 'arachnid':
                 if p[1] < lo[1] + 0.34 * H: legs.append(e)                        # 8 walking legs
-                elif p[2] > root[2] and e['length'] >= 0.24 * size: arms.append(e)  # scorpion pincers / large pedipalps
+                elif p[2] > root[2] and e['length'] >= 0.19 * size: arms.append(e)  # scorpion pincers / large pedipalps
                 elif p[2] > root[2]: ants.append(e)                               # fangs / chelicerae
                 else: other.append(e)
             elif plan == 'serpent':
@@ -408,14 +408,6 @@ def _analyse_frame(m, S, legs_bones, log, plan='insect'):
     i = pk
     while i - 1 >= 0 and a_s[i - 1] >= 0.6 * amax: i -= 1
     waist_z = float(zs[max(i - 1, 0)] + 0.5 * (zs[1] - zs[0]))
-    # body rule: walking legs hang from the torso, so the waist sits behind the rearmost planted hip;
-    # keep at least 25-30% of the body for abdomen / tail
-    L_body = float(zmax - zmin)
-    planted = [l['points'][0][2] for l in legs if l['points'][-1][1] <= lo[1] + 0.15 * H]
-    min_rear = 0.72 if plan == 'serpent' else (0.20 if plan in ('quadruped', 'crab', 'bird') else 0.30)
-    cands = [waist_z, float(zmin + min_rear * L_body)]
-    if planted: cands.append(float(min(planted) - 0.05 * L_body))
-    waist_z = min(max(cands), neck_z - (0.08 if plan == 'serpent' else 0.2) * L_body)
     def cx_at(z): return float(np.interp(z, zs, spine[:, 0]))
     def side_of(e):
         return 'L' if e['points'][-1][0] > cx_at(e['points'][0][2]) else 'R'
@@ -430,6 +422,22 @@ def _analyse_frame(m, S, legs_bones, log, plan='insect'):
         for i, l in enumerate(sl): l['name'] = 'leg_%s%d' % (side, i + 1)
         kept_legs.extend(sl)
     legs = kept_legs
+    # body rule: all walking legs hang from the thorax (body), so neck_z must sit AHEAD (+Z) of the frontmost
+    # walking hip (even when a spider's rear abdomen is thicker than its cephalothorax), and waist_z must sit
+    # BEHIND (-Z) the rearmost walking hip while keeping tail/abdomen room where geometry allows.
+    L_body = float(zmax - zmin)
+    planted = [l['points'][0][2] for l in legs if l['points'][-1][1] <= lo[1] + 0.20 * H]
+    if not planted and legs:
+        planted = [l['points'][0][2] for l in legs]
+    if planted and plan != 'serpent':
+        neck_z = max(neck_z, float(max(planted) + 0.04 * L_body))
+        neck_z = min(neck_z, float(zmax - 0.07 * L_body))
+    min_rear = 0.72 if plan == 'serpent' else (0.16 if plan in ('quadruped', 'crab', 'bird') else 0.26)
+    waist_z = max(waist_z, float(zmin + min_rear * L_body))
+    if planted and plan != 'serpent':
+        waist_z = min(waist_z, float(min(planted) - 0.04 * L_body))
+        waist_z = max(waist_z, float(zmin + 0.07 * L_body))
+    waist_z = min(waist_z, neck_z - (0.08 if plan == 'serpent' else 0.16) * L_body)
     # wings / antennae / arms (claws): keep the long ones (spikes are short), pair them by their roots' x
     def keep_long(grp, frac, key='length'):
         if not grp: return grp
@@ -456,7 +464,12 @@ def _analyse_frame(m, S, legs_bones, log, plan='insect'):
             for e in grp: e['side'] = side_of(e)
         for side in 'LR':
             sl = [e for e in grp if e['side'] == side]
+            if nm in ('arm', 'wing') and len(sl) > 1:
+                sl = sorted(sl, key=lambda e: -e['length'])[:1]
             for i, e in enumerate(sl): e['name'] = '%s_%s' % (nm, side) if i == 0 else '%s_%s%d' % (nm, side, i + 1)
+    wings = [e for e in wings if 'name' in e]
+    ants = [e for e in ants if 'name' in e]
+    arms = [e for e in arms if 'name' in e]
     for e in wings:
         hinge = hinge_for(e)
         if np.linalg.norm(np.array(e['points'][0]) - hinge) > 2 * vs: e['points'] = [hinge] + e['points']
