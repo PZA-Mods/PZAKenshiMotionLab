@@ -120,12 +120,14 @@ def _closest_point_on_polygon_2d(pt, poly_pts):
 
 
 def compute_com_and_zmp(clip, sk, weapon_kg=0.0):
-    """Compute world-space CoM c(t) (T, 3), ZMP (T, 2), Capture Point (T, 2), and support telemetry."""
+    """Compute world-space CoM c(t) (T, 3), ZMP (T, 2), Capture Point (T, 2), and support telemetry.
+    Supports both Bip01/humanoid rigs and arbitrary procedural creatures (8-leg arachnids, crabs, serpents, birds).
+    """
     ts = np.asarray(clip.times, dtype=np.float64)
     T = len(ts)
-    roles_map = reference.roles(sk)
-    if T < 3 or not roles_map:
+    if T < 3 or len(sk.names) == 0:
         return None
+    roles_map = reference.roles(sk)
     dt = max(float(np.median(np.diff(ts))), 1e-4)
 
     W_all = [footskate._fk_all(clip, sk, fi) for fi in range(T)]
@@ -138,8 +140,20 @@ def compute_com_and_zmp(clip, sk, weapon_kg=0.0):
         for p, d, m in segs:
             com += (m / max(m_sum, 1e-9)) * 0.5 * (world_roles[p] + world_roles[d])
     else:
-        any_pos = next(iter(world_roles.values()))
-        com = any_pos.copy()
+        # Procedural creature CoM: torso/head/abdomen carry 75% mass, limb chains carry 25%
+        weights_b = []
+        pts_b = []
+        for bi, bnm in enumerate(sk.names):
+            if bnm == "root":
+                continue
+            w_b = 3.0 if bnm in ("body", "head") or bnm.startswith("abdomen_") else 0.5
+            weights_b.append(w_b)
+            pts_b.append(np.array([W_all[fi][bi][:3, 3] for fi in range(T)]))
+        if pts_b:
+            w_tot = sum(weights_b)
+            com = sum((w_b / w_tot) * p_arr for w_b, p_arr in zip(weights_b, pts_b))
+        else:
+            com = np.array([W_all[fi][0][:3, 3] for fi in range(T)])
 
     # Include held weapon CoM (~0.45 m up Bip01 Prop2 local +Y blade axis) when armed
     w_mass = max(0.0, float(weapon_kg))
@@ -155,9 +169,25 @@ def compute_com_and_zmp(clip, sk, weapon_kg=0.0):
     vel = np.gradient(com_s, ts, axis=0)
     acc = np.gradient(vel, ts, axis=0)
 
-    # Identify ground contacts per frame (feet, toes, plus hands/knees if crouching/down)
+    # Identify ground contacts per frame (humanoid feet/toes OR procedural creature leg tips / serpent belly)
     contact_roles = [r for r in ("l_foot", "l_toe", "r_foot", "r_toe") if r in world_roles]
     extra_roles = [r for r in ("l_knee", "r_knee", "l_hand", "r_hand") if r in world_roles]
+    if not contact_roles:
+        # Procedural creature: leaf leg bones (leg_L1_04, etc.), or spine/abdomen belly segments for limbless serpents
+        has_child = set(p for p in sk.parents if p >= 0)
+        leg_leaves = [i for i, nm in enumerate(sk.names) if nm.startswith("leg_") and i not in has_child]
+        if not leg_leaves:
+            leg_leaves = [i for i, nm in enumerate(sk.names) if nm in ("body", "head") or nm.startswith("abdomen_")]
+        for i in leg_leaves:
+            key = f"tip_{sk.names[i]}"
+            # Use bone tail position when available, else bone joint head + local +Y * 0.12
+            child_vec = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            tip_len = 0.0
+            if getattr(sk, "tails", None) and sk.names[i] in sk.tails:
+                W_rest = sk.world_rest()
+                tip_len = float(np.linalg.norm(np.asarray(sk.tails[sk.names[i]], float) - W_rest[i][:3, 3]))
+            world_roles[key] = np.array([W_all[fi][i][:3, 3] + W_all[fi][i][:3, :3] @ (child_vec * tip_len) for fi in range(T)])
+            contact_roles.append(key)
     if not contact_roles:
         return None
 

@@ -415,7 +415,18 @@ def cmd_engine_export(a):
 
 def cmd_serve(a):
     from . import web_studio
-    web_studio.serve_studio(port=a.port, glb_path=a.glb, compare_glb_path=a.compare, host=a.host)
+    scenes = []
+    for s in (a.scene or ()):
+        if '=' in s:
+            lbl, rest = s.split('=', 1)
+        else:
+            lbl, rest = os.path.splitext(os.path.basename(s))[0], s
+        if '|' in rest:
+            pa, pb = rest.split('|', 1)
+            scenes.append((lbl.strip(), pa.strip(), pb.strip()))
+        else:
+            scenes.append((lbl.strip(), rest.strip(), None))
+    web_studio.serve_studio(port=a.port, glb_path=a.glb, compare_glb_path=a.compare, scenes=scenes or None, host=a.host)
 
 
 def cmd_likeness(a):
@@ -686,6 +697,8 @@ def main(argv=None):
     sv.add_argument('--host', default='127.0.0.1')
     sv.add_argument('--glb', help='optional initial .glb to display')
     sv.add_argument('--compare', help='optional A/B Ghost reference .glb')
+    sv.add_argument('--scene', action='append', metavar='LABEL=PATH[|COMPARE]',
+                    help='repeatable scene preset for the in-browser switcher (e.g. "8-Leg Spider=spider.glb")')
 
     a = ap.parse_args(argv)
     {'rig': cmd_rig, 'export': cmd_export, 'decimate': cmd_decimate, 'sequence': cmd_sequence,

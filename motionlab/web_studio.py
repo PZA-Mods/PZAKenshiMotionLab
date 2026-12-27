@@ -65,35 +65,97 @@ def extract_clip_telemetry(model, clip_obj=None, glb_bytes=None):
     return out
 
 
+def extract_all_clips_telemetry(glb_bytes):
+    """Extract `{clip_name: telemetry_dict}` for EVERY clip inside `glb_bytes` so switching clips
+    in the 3D Studio updates CoM, ZMP, 8-leg/biped support polygons, and technique stats instantaneously.
+    """
+    if not glb_bytes:
+        return {}
+    from . import bake
+    model = gltf.load_glb(glb_bytes)
+    sk = model.skeleton
+    if sk is None:
+        return {}
+    rc = gltf.read_clips(glb_bytes)
+    out = {}
+    nb = len(sk.names)
+    for cname, chans in rc.items():
+        length = max((float(c["times"][-1]) for c in chans.values() if len(c.get("times", ()))), default=1.0)
+        n_f = max(4, int(round(length * 30.0)) + 1)
+        ts = np.linspace(0.0, length, n_f)
+        Q = np.zeros((n_f, nb, 4))
+        T_arr = np.zeros((n_f, nb, 3))
+        S_arr = np.ones((n_f, nb, 3))
+        for fi, tt in enumerate(ts):
+            mats = bake.sample_read_clip(sk, chans, float(tt))
+            for bi, M in enumerate(mats):
+                T_arr[fi, bi], Q[fi, bi], S_arr[fi, bi] = mx.decompose(M)
+        clip_obj = bake.Clip(cname, ts, {bi: {"r": Q[:, bi], "t": T_arr[:, bi], "s": S_arr[:, bi]} for bi in range(nb)})
+        out[cname] = extract_clip_telemetry(model, clip_obj=clip_obj)
+    return out
+
+
 def build_interactive_studio_html(title="PZA MotionLab 3D Studio", primary_glb_bytes=None, compare_glb_bytes=None,
-                                  telemetry=None, legacy_sections_html="", live_api=False):
+                                  telemetry=None, telemetry_by_clip=None, scene_list=None,
+                                  legacy_sections_html="", live_api=False):
     """Return a 100% self-contained, zero-CDN HTML5 + WebGL2 3D animation workbench page."""
     b64_a = base64.b64encode(primary_glb_bytes).decode("ascii") if primary_glb_bytes else ""
     b64_b = base64.b64encode(compare_glb_bytes).decode("ascii") if compare_glb_bytes else ""
-    if telemetry is None and primary_glb_bytes:
+    if telemetry_by_clip is None and primary_glb_bytes:
         try:
-            telemetry = extract_clip_telemetry(None, glb_bytes=primary_glb_bytes)
+            telemetry_by_clip = extract_all_clips_telemetry(primary_glb_bytes)
         except Exception:
-            telemetry = {}
-    tel_json = json.dumps(telemetry or {}, separators=(",", ":"))
+            telemetry_by_clip = {}
+    if not telemetry_by_clip and telemetry:
+        cname = telemetry.get("clip", "clip")
+        telemetry_by_clip = {cname: telemetry}
+    tel_map_json = json.dumps(telemetry_by_clip or {}, separators=(",", ":"))
+    scenes_json = json.dumps(scene_list or [], separators=(",", ":"))
     api_flag = "true" if live_api else "false"
 
     return STUDIO_WEBGL_TEMPLATE.replace("{{TITLE}}", title) \
         .replace("{{GLB_A_B64}}", b64_a) \
         .replace("{{GLB_B_B64}}", b64_b) \
-        .replace("{{TELEMETRY_JSON}}", tel_json) \
+        .replace("{{TELEMETRY_MAP_JSON}}", tel_map_json) \
+        .replace("{{SCENES_JSON}}", scenes_json) \
         .replace("{{LIVE_API}}", api_flag) \
         .replace("{{LEGACY_SECTIONS}}", legacy_sections_html or "")
 
 
-def serve_studio(port=8765, glb_path=None, compare_glb_path=None, host="127.0.0.1"):
-    """Run a local HTTP server hosting the interactive WebGL2 3D Studio + live `.move.json` / `.glb` API."""
+def serve_studio(port=8765, glb_path=None, compare_glb_path=None, scenes=None, host="127.0.0.1"):
+    """Run a local HTTP server hosting the interactive WebGL2 3D Studio + multi-scene creature/combat switcher.
+
+    `scenes`: optional list of `(label, primary_glb_path, optional_compare_glb_path)` tuples.
+    """
     from . import auto as auto_mod, modpack
 
+    catalog = []
+    if scenes:
+        for entry in scenes:
+            lbl = entry[0]
+            pa = entry[1]
+            pb = entry[2] if len(entry) > 2 else None
+            if pa and os.path.isfile(pa):
+                raw_a = open(pa, "rb").read()
+                raw_b = open(pb, "rb").read() if (pb and os.path.isfile(pb)) else None
+                catalog.append({
+                    "id": str(len(catalog)),
+                    "label": lbl,
+                    "glb_a": raw_a,
+                    "glb_b": raw_b,
+                    "telemetry_by_clip": extract_all_clips_telemetry(raw_a),
+                })
+
+    init_a = open(glb_path, "rb").read() if (glb_path and os.path.isfile(glb_path)) else (catalog[0]["glb_a"] if catalog else None)
+    init_b = open(compare_glb_path, "rb").read() if (compare_glb_path and os.path.isfile(compare_glb_path)) else (catalog[0]["glb_b"] if catalog else None)
+    init_tel = catalog[0]["telemetry_by_clip"] if (catalog and not glb_path) else (extract_all_clips_telemetry(init_a) if init_a else {})
+
     state = {
-        "glb_a": open(glb_path, "rb").read() if (glb_path and os.path.isfile(glb_path)) else None,
-        "glb_b": open(compare_glb_path, "rb").read() if (compare_glb_path and os.path.isfile(compare_glb_path)) else None,
+        "glb_a": init_a,
+        "glb_b": init_b,
+        "telemetry_by_clip": init_tel,
     }
+    scene_meta = [{"id": c["id"], "label": c["label"]} for c in catalog]
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -114,6 +176,8 @@ def serve_studio(port=8765, glb_path=None, compare_glb_path=None, host="127.0.0.
                     title="PZA MotionLab 3D Studio (Live Workbench)",
                     primary_glb_bytes=state["glb_a"],
                     compare_glb_bytes=state["glb_b"],
+                    telemetry_by_clip=state["telemetry_by_clip"],
+                    scene_list=scene_meta,
                     live_api=True,
                 )
                 raw = html_str.encode("utf-8")
@@ -124,7 +188,25 @@ def serve_studio(port=8765, glb_path=None, compare_glb_path=None, host="127.0.0.
                 self.wfile.write(raw)
                 return
             if parsed.path == "/api/health":
-                self._send_json(200, {"ok": True, "service": "pza-motionlab-studio", "version": "0.4.0"})
+                self._send_json(200, {"ok": True, "service": "pza-motionlab-studio", "version": "0.4.0", "scenes": scene_meta})
+                return
+            if parsed.path == "/api/scene":
+                qs = urllib.parse.parse_qs(parsed.query)
+                sid = (qs.get("id") or ["0"])[0]
+                match = next((c for c in catalog if c["id"] == sid), None)
+                if not match:
+                    self._send_json(404, {"ok": False, "error": "scene_not_found"})
+                    return
+                state["glb_a"] = match["glb_a"]
+                state["glb_b"] = match["glb_b"]
+                state["telemetry_by_clip"] = match["telemetry_by_clip"]
+                self._send_json(200, {
+                    "ok": True,
+                    "label": match["label"],
+                    "glb_a_b64": base64.b64encode(match["glb_a"]).decode("ascii"),
+                    "glb_b_b64": base64.b64encode(match["glb_b"]).decode("ascii") if match["glb_b"] else "",
+                    "telemetry_by_clip": match["telemetry_by_clip"],
+                })
                 return
             self._send_json(404, {"error": "not_found"})
 
@@ -135,8 +217,8 @@ def serve_studio(port=8765, glb_path=None, compare_glb_path=None, host="127.0.0.
             try:
                 if parsed.path == "/api/telemetry":
                     glb_raw = base64.b64decode(body["glb_b64"])
-                    tel = extract_clip_telemetry(None, glb_bytes=glb_raw)
-                    self._send_json(200, {"ok": True, "telemetry": tel})
+                    tmap = extract_all_clips_telemetry(glb_raw)
+                    self._send_json(200, {"ok": True, "telemetry_by_clip": tmap})
                     return
                 if parsed.path == "/api/synthesize":
                     with tempfile.TemporaryDirectory(prefix="ml_studio_") as td:
@@ -151,12 +233,13 @@ def serve_studio(port=8765, glb_path=None, compare_glb_path=None, host="127.0.0.
                         )
                         out_bytes = open(rep["outputs"]["glb"], "rb").read()
                         state["glb_a"] = out_bytes
-                        tel = extract_clip_telemetry(None, glb_bytes=out_bytes)
+                        tmap = extract_all_clips_telemetry(out_bytes)
+                        state["telemetry_by_clip"] = tmap
                         self._send_json(200, {
                             "ok": True,
                             "glb_b64": base64.b64encode(out_bytes).decode("ascii"),
                             "report": rep,
-                            "telemetry": tel,
+                            "telemetry_by_clip": tmap,
                         })
                         return
                 if parsed.path == "/api/package_mod":
@@ -256,6 +339,7 @@ textarea{width:100%;background:#14171d;color:var(--fg);border:1px solid var(--li
   <div class="viewport-wrap" id="dropTarget">
     <div class="hud-top">
       <div class="pill-bar">
+        <select id="sceneSelect" title="Switch Creature / Character Scene" style="display:none;border-color:var(--accent);font-weight:600"></select>
         <select id="clipSelect" title="Active Animation Clip"></select>
         <button id="btnMesh" class="active">Mesh</button>
         <button id="btnBones" class="active">Skeleton Heatmap</button>
@@ -325,10 +409,29 @@ textarea{width:100%;background:#14171d;color:var(--fg);border:1px solid var(--li
 "use strict";
 const B64_A = "{{GLB_A_B64}}";
 const B64_B = "{{GLB_B_B64}}";
-let TELEMETRY = {{TELEMETRY_JSON}};
+let TELEMETRY_BY_CLIP = {{TELEMETRY_MAP_JSON}};
+let TELEMETRY = {};
+const SCENES_LIST = {{SCENES_JSON}};
 const LIVE_API = {{LIVE_API}};
 
 if (LIVE_API) document.getElementById("livePanel").style.display = "block";
+const sceneSelect = document.getElementById("sceneSelect");
+if (LIVE_API && SCENES_LIST.length > 0) {
+  sceneSelect.style.display = "inline-block";
+  for (const s of SCENES_LIST) {
+    const opt = document.createElement("option");
+    opt.value = s.id; opt.textContent = s.label;
+    sceneSelect.appendChild(opt);
+  }
+  sceneSelect.onchange = async e => {
+    const res = await fetch("/api/scene?id=" + encodeURIComponent(e.target.value)).then(r=>r.json()).catch(()=>null);
+    if (res && res.ok) {
+      TELEMETRY_BY_CLIP = res.telemetry_by_clip || {};
+      sceneB = res.glb_b_b64 ? parseGLB(b64ToBuf(res.glb_b_b64)) : null;
+      loadPrimaryBuffer(b64ToBuf(res.glb_a_b64));
+    }
+  };
+}
 
 function b64ToBuf(b64) {
   if (!b64) return null;
@@ -471,11 +574,17 @@ function parseGLB(buf) {
     }
     clips[an.name || "clip"] = {length: maxT, channels: chs};
   }
-  // Compute rest bounds
-  let minY=1e9, maxY=-1e9;
-  for(let i=1;i<pos.length;i+=3){ if(pos[i]<minY)minY=pos[i]; if(pos[i]>maxY)maxY=pos[i]; }
-  const height = (maxY > minY) ? (maxY - minY) : 1.8;
-  return {nodes, order, joints, ibm, pos, nrm, jnt, wgt, tris, clips, baseColor, height, skinnedPos: new Float32Array(pos), skinnedNrm: new Float32Array(nrm)};
+  // Compute full 3D bounds so horizontal creatures (spiders, serpents) center & frame accurately
+  let minX=1e9, maxX=-1e9, minY=1e9, maxY=-1e9, minZ=1e9, maxZ=-1e9;
+  for(let i=0;i<pos.length;i+=3){
+    if(pos[i]<minX)minX=pos[i]; if(pos[i]>maxX)maxX=pos[i];
+    if(pos[i+1]<minY)minY=pos[i+1]; if(pos[i+1]>maxY)maxY=pos[i+1];
+    if(pos[i+2]<minZ)minZ=pos[i+2]; if(pos[i+2]>maxZ)maxZ=pos[i+2];
+  }
+  const height = (maxY > minY) ? (maxY - minY) : 1.0;
+  const span = (maxX > minX) ? Math.hypot(maxX - minX, height, maxZ - minZ) : 2.0;
+  const center = [(minX+maxX)*0.5 || 0, (minY+maxY)*0.45 || 0.5, (minZ+maxZ)*0.5 || 0];
+  return {nodes, order, joints, ibm, pos, nrm, jnt, wgt, tris, clips, baseColor, height, span, center, skinnedPos: new Float32Array(pos), skinnedNrm: new Float32Array(nrm)};
 }
 
 function sampleScene(sc, clipName, timeS) {
@@ -626,15 +735,19 @@ canvas.addEventListener("wheel", e => { e.preventDefault(); camDist = Math.max(0
 
 function loadPrimaryBuffer(buf) {
   sceneA = parseGLB(buf);
-  camTarget = [0, sceneA.height * 0.5, 0];
-  camDist = Math.max(1.8, sceneA.height * 2.35);
+  camTarget = sceneA.center.slice();
+  camDist = Math.max(1.6, sceneA.span * 1.45, sceneA.height * 2.25);
   const sel = document.getElementById("clipSelect");
   sel.innerHTML = "";
   const names = Object.keys(sceneA.clips);
+  const pref = names.includes("walk") ? "walk" : (names[0] || "");
   for (const nm of (names.length ? names : ["(rest pose)"])) {
-    const opt = document.createElement("option"); opt.value = nm; opt.textContent = nm; sel.appendChild(opt);
+    const opt = document.createElement("option"); opt.value = nm; opt.textContent = nm;
+    if (nm === pref) opt.selected = true;
+    sel.appendChild(opt);
   }
-  activeClip = names[0] || "";
+  activeClip = pref;
+  TELEMETRY = (TELEMETRY_BY_CLIP && TELEMETRY_BY_CLIP[activeClip]) || TELEMETRY_BY_CLIP[names[0]] || {};
   curTime = 0; ribbonTrail = [];
   document.getElementById("stBones").textContent = `${sceneA.joints.length} bones`;
   document.getElementById("stTris").textContent = `${(sceneA.tris.length/3)|0} tris`;
@@ -642,12 +755,13 @@ function loadPrimaryBuffer(buf) {
 }
 
 function updateTelemetryLabels() {
+  TELEMETRY = (TELEMETRY_BY_CLIP && TELEMETRY_BY_CLIP[activeClip]) || TELEMETRY || {};
   const tech = (TELEMETRY && TELEMETRY.technique) || {};
   document.getElementById("stTech").textContent = tech.cat ? `${tech.cat} · ${tech.direction_name || "strike"}` : (tech.dodge ? "dodge" : "-");
   document.getElementById("stHit").textContent = tech.hit_time_s !== undefined ? `${tech.hit_time_s}s · ${tech.reach}m (${tech.peak_speed_m_s||0} m/s)` : "-";
 }
 
-document.getElementById("clipSelect").onchange = e => { activeClip = e.target.value; curTime = 0; ribbonTrail = []; };
+document.getElementById("clipSelect").onchange = e => { activeClip = e.target.value; curTime = 0; ribbonTrail = []; updateTelemetryLabels(); };
 const btnPlay = document.getElementById("btnPlay");
 btnPlay.onclick = () => { playing = !playing; btnPlay.textContent = playing ? "Pause" : "Play"; };
 const scrubber = document.getElementById("scrubber");
@@ -684,7 +798,7 @@ for (const el of [dz, document.getElementById("dropTarget")]) {
         const u8 = new Uint8Array(buf); let bin = "";
         for (let i = 0; i < u8.length; i += 8192) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
         const res = await fetch("/api/telemetry", {method:"POST", body:JSON.stringify({glb_b64: btoa(bin)})}).then(r=>r.json()).catch(()=>null);
-        if (res && res.ok) { TELEMETRY = res.telemetry; updateTelemetryLabels(); }
+        if (res && res.ok) { TELEMETRY_BY_CLIP = res.telemetry_by_clip || {}; updateTelemetryLabels(); }
       }
     }
   });

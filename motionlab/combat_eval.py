@@ -134,7 +134,45 @@ def classify_combat_clip(clip, sk, weapon_kind="katana", is_heavy=False, is_dodg
         peak_speed = float(spd[peak])
         hits_list = None
     else:
-        # Unarmed: check kicks vs punches
+        # Unarmed humanoid OR procedural creature (bite / sting / claw_strike / serpent strike)
+        has_hands = ("l_hand" in ro and "r_hand" in ro)
+        if not has_hands:
+            # Creature skeleton: find head, claw tips, or stinger tail tip
+            cand_indices = []
+            for idx_b, bnm in enumerate(sk.names):
+                low_nm = bnm.lower()
+                if low_nm in ("head", "bip01 head") or low_nm.startswith(("arm_", "abdomen_")):
+                    cand_indices.append(idx_b)
+            if not cand_indices:
+                cand_indices = [len(sk.names) - 1]
+            # Pick the bone that lunges farthest forward (+Z) or fastest relative to root
+            root_p = P[0]
+            best_bi = max(cand_indices, key=lambda bi: float(np.ptp(P[bi][:, 2] - root_p[:, 2])))
+            pt = P[best_bi]
+            spd = np.linalg.norm(np.gradient(pt - root_p * np.array([1.0, 0.0, 1.0]), ts, axis=0), axis=1)
+            hit_idx = a + int(np.argmax(pt[a:b, 2])) if b > a else int(np.argmax(pt[:, 2]))
+            peak_speed = float(spd.max())
+            reach_m = max(0.25, float(pt[hit_idx, 2] - root_p[0, 2]))
+            return {
+                "clip": kn,
+                "cat": "creature",
+                "striker_bone": sk.names[best_bi],
+                "limb": 4,
+                "direction": DIR_THRUST,
+                "direction_name": "strike",
+                "length": round(length_s, 3),
+                "hit": round(float(np.clip(hit_idx / max(T - 1, 1), 0.05, 0.95)), 3),
+                "hit_time_s": round(float(ts[hit_idx]), 3),
+                "reach": round(reach_m, 2),
+                "attack_distance": round(reach_m * 10.0, 1),
+                "travel": round(float(root_p[-1, 2] - root_p[0, 2]), 3),
+                "travel_distance_m": round(float(np.hypot(root_p[-1, 0] - root_p[0, 0], root_p[-1, 2] - root_p[0, 2])), 3),
+                "relocates": float(np.hypot(root_p[-1, 0] - root_p[0, 0], root_p[-1, 2] - root_p[0, 2])) > 0.05,
+                "peak_speed_m_s": round(peak_speed, 2),
+                "power": 100,
+                "minSkill": 0,
+            }
+        # Unarmed humanoid: check kicks vs punches
         foot_ext = {
             2: float((P[ro["l_foot"]] - hip)[:, 2].max()) if "l_foot" in ro else -1.0,
             3: float((P[ro["r_foot"]] - hip)[:, 2].max()) if "r_foot" in ro else -1.0,
