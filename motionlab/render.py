@@ -82,7 +82,13 @@ class Renderer:
             B = self._lattice(int(n))
             S = np.einsum('sk,tkc->tsc', B, tri[sel]).reshape(-1, 3)
             UV = np.einsum('sk,tkc->tsc', B, self.m.uvs[T[sel]]).reshape(-1, 2)
-            col = _sample_tex(self.m.texture, UV) * np.repeat(lam[sel], len(B))[:, None] + np.repeat(rim_add[sel], len(B), axis=0)
+            albedo = _sample_tex(self.m.texture, UV)
+            if self.m.extra_attrs and 'COLOR_0' in self.m.extra_attrs:
+                vc = np.asarray(self.m.extra_attrs['COLOR_0'][:, :3], np.float32)
+                vcol = np.einsum('sk,tkc->tsc', B, vc[T[sel]]).reshape(-1, 3)
+                is_metal = (vcol[:, 2] - vcol[:, 0]) > 0.04
+                albedo = np.where(is_metal[:, None], vcol, albedo * vcol)
+            col = albedo * np.repeat(lam[sel], len(B))[:, None] + np.repeat(rim_add[sel], len(B), axis=0)
             self._splat(img, zbuf, S, np.clip(col, 0.0, 1.0), r=1)
         if overlay is not None: overlay(img, zbuf, lambda X: cam.project(X, s))
         im = Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8))

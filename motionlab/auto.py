@@ -40,6 +40,9 @@ WEAPON_PRESETS = {
     "sabre":       r"data\items\weapons\mesh\sabre02_bare.mesh",
     "polearm":     r"data\items\weapons\mesh\polearm01.mesh",
     "hacker":      r"data\items\weapons\mesh\hacker03_bare.mesh",
+    "cleaver":     r"data\items\weapons\mesh\hacker05_bare.mesh",
+    "chopper":     r"data\items\weapons\mesh\chopper02_bare.mesh",
+    "greataxe":    r"data\items\weapons\mesh\chopper01_bare.mesh",
     "club":        r"data\items\weapons\mesh\club03.mesh",
 }
 
@@ -80,10 +83,21 @@ def attach_weapon_to_model(base_model, weapon_path, socket_name="Bip01 Prop2"):
     m.verts = np.vstack([base_model.verts, wv])
     m.normals = np.vstack([base_model.normals, wn])
     m.tris = np.vstack([base_model.tris, wt])
+    base_parts = list(base_model.parts) if base_model.parts else [{"material": None, "tri_start": 0, "tri_count": len(base_model.tris)}]
+    m.parts = [dict(p) for p in base_parts] + [{"material": None, "tri_start": len(base_model.tris), "tri_count": len(wt)}]
     if base_model.uvs is not None and wm.uvs is not None:
         m.uvs = np.vstack([base_model.uvs, wm.uvs])
     elif base_model.uvs is not None:
         m.uvs = np.vstack([base_model.uvs, np.zeros((len(wv), 2), dtype=base_model.uvs.dtype)])
+
+    extra = dict(base_model.extra_attrs or {})
+    if "COLOR_0" in extra and extra["COLOR_0"].shape[1] >= 3:
+        body_col = np.asarray(extra["COLOR_0"][:, :3], dtype=np.float32)
+    else:
+        body_col = np.ones((len(base_model.verts), 3), dtype=np.float32)
+    weap_col = np.tile(np.array([[0.66, 0.72, 0.80]], dtype=np.float32), (len(wv), 1))
+    extra["COLOR_0"] = np.vstack([body_col, weap_col])
+    m.extra_attrs = extra
 
     k = base_model.joints.shape[1]
     wj = np.zeros((len(wv), k), dtype=base_model.joints.dtype)
@@ -466,6 +480,25 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     synth_tel = None
     if src_path.lower().endswith(".move.json") or src_path.lower().endswith(".json"):
         synth_spec = passes.mirror_spec(src_path) if mirror else src_path
+        spec_loaded = passes.load_spec(synth_spec)
+        armed_grips = [b.get("grip", "none") for b in spec_loaded["beats"] if b.get("grip", "none") != "none"]
+        is_pole_spec = (spec_loaded.get("weapon", {}).get("grip_sep", 0.1) >= 0.35) or ("pole" in str(weapon or clip_name).lower())
+        is_blunt_spec = any(x in str(weapon or clip_name).lower() for x in ("club", "blunt"))
+        if grip is None and armed_grips:
+            if all(g == "2h" for g in armed_grips):
+                grip = "2h"
+                if two_hands == "source":
+                    two_hands = "always"
+                if handle is None:
+                    handle = "pole" if is_pole_spec else "sword"
+                if lead_edge is False and not is_blunt_spec:
+                    lead_edge = True
+            elif any(g == "2h" for g in armed_grips):
+                grip = "2h"
+                if handle is None:
+                    handle = "pole" if is_pole_spec else "sword"
+                if lead_edge is False and not is_blunt_spec:
+                    lead_edge = True
         clip, synth_tel = passes.synthesize(drv, synth_spec, fps=fps, name=clip_name)
         report["ingest"] = "movespec"
         report["synthesis"] = {
@@ -473,7 +506,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
             "hit_frames_s": synth_tel["hit_frames_s"],
             "pelvis_jerk": round(synth_tel["passes"]["pass4"]["pelvis_jerk"], 1),
         }
-        if any(b["grip"] != "none" for b in passes.load_spec(synth_spec)["beats"]) and not any("left_hand_weapon" in w for w in synth_tel["warnings"]):
+        if armed_grips and not any("left_hand_weapon" in w for w in synth_tel["warnings"]):
             from . import weapon_arm
             held = weapon_arm.held(clip, m.skeleton)
     else:
@@ -581,7 +614,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     # Also always enforce the Bip01 Prop2 palm-lock quality gate when a preview weapon is attached.
     if two_hands == "always" and grip not in (None, "2h"):
         raise ValueError(f"--two-hands always needs --grip 2h, not {grip}")
-    effective_grip = grip or ("2h" if two_hands == "always" else "1h" if weapon else None)
+    effective_grip = grip or ("2h" if two_hands == "always" else ("1h" if (weapon and not held and not own_weapon) else None))
     if effective_grip or (blend_idle and float(blend_idle) > 0.0) or loop:
         from . import polish
         if effective_grip:
@@ -622,6 +655,14 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
                 clamped = weapon_arm._inside(rels, rest_lh, lim_lh)
                 clip.tracks[bi_lh]["r"] = amor.unroll_quaternions(np.array([mx.m3_to_q(M) for M in clamped]))
 
+    if two_hands == "always" or hinges:
+        final_anat = ac.grade_clip(clip, m.skeleton, margin_deg=5.0)
+        if final_anat["total_violations"] <= report["anatomy"]["violations_after"]:
+            anat = dict(anat, after=final_anat, passed=final_anat["passed"])
+            report["anatomy"]["passed"] = final_anat["passed"]
+            report["anatomy"]["violations_after"] = final_anat["total_violations"]
+            report["anatomy"]["worst_excess_deg"] = final_anat["worst_excess_deg"]
+
     # Automatic FCS Combat Technique Classification (+ closed-loop beat choreographer feedback for .move.json)
     from . import combat_eval
     eff_w_kind = (pace.get("kind") if isinstance(pace, dict) and pace.get("kind") else None) or weapon or (
@@ -638,10 +679,21 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     report["length_s"] = round(float(clip.times[-1]), 3)
     report["passed"] = bool(anat["passed"])
 
-    # Export GLB, Kenshi .skeleton, GIF, 6-frame contact sheet & report JSON
+    # Export GLB, optional armed preview GLB, Kenshi .skeleton, GIF, 6-frame contact sheet & report JSON
     glb_out = os.path.join(out_dir, f"{clip_name}_kenshi.glb")
     gltf.write_glb(glb_out, m, [clip])
     outputs = {"glb": glb_out}
+
+    w_path = resolve_weapon_path(weapon, kenshi_dir=kenshi_dir) if (weapon and not mesh_bytes) else None
+    preview_m = m
+    gif_label = clip_name
+    if w_path:
+        preview_m = attach_weapon_to_model(m, w_path)
+        gif_label = f"{clip_name} [{os.path.splitext(os.path.basename(w_path))[0]}]"
+        report["preview_weapon"] = os.path.basename(w_path)
+        armed_glb_out = os.path.join(out_dir, f"{clip_name}_armed.glb")
+        gltf.write_glb(armed_glb_out, preview_m, [clip])
+        outputs["armed_glb"] = armed_glb_out
 
     sb = bytes(skel_bytes) if skel_bytes is not None else (
         open(skel_path, "rb").read() if (skel_path and skel_path.lower().endswith(".skeleton") and os.path.exists(skel_path)) else None
@@ -664,13 +716,6 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
 
     if make_gif or cloud_mode:
         cn = next(iter(gltf.read_clips(glb_out).values()))
-        preview_m = m
-        gif_label = clip_name
-        w_path = resolve_weapon_path(weapon, kenshi_dir=kenshi_dir) if (weapon and not mesh_bytes) else None
-        if w_path:
-            preview_m = attach_weapon_to_model(m, w_path)
-            gif_label = f"{clip_name} [{os.path.splitext(os.path.basename(w_path))[0]}]"
-            report["preview_weapon"] = os.path.basename(w_path)
         if make_gif:
             gif_out = os.path.join(out_dir, f"{clip_name}_kenshi.gif")
             bake.gif_from_clip(preview_m, m.skeleton, cn, float(clip.times[-1]), gif_out, fps=fps, label=gif_label)

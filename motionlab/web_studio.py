@@ -539,23 +539,44 @@ function parseGLB(buf) {
 
   const mNodeIdx = (js.nodes||[]).findIndex(n => n.mesh !== undefined && n.skin !== undefined);
   const pickIdx = mNodeIdx >= 0 ? mNodeIdx : (js.nodes||[]).findIndex(n => n.mesh !== undefined);
-  let posList=[], nrmList=[], uvList=[], jntList=[], wgtList=[], idxList=[], vBase=0;
+  let posList=[], nrmList=[], uvList=[], colList=[], jntList=[], wgtList=[], idxList=[], vBase=0;
+  const posAccBase = new Map();
   let baseColor = [0.78, 0.72, 0.64], texBlobUrl = null;
   if (pickIdx >= 0) {
     const mesh = js.meshes[js.nodes[pickIdx].mesh];
     for (const prim of mesh.primitives) {
       if ((prim.mode ?? 4) !== 4) continue;
-      const P = readAcc(prim.attributes.POSITION);
-      const nv = P.length / 3;
-      const N = prim.attributes.NORMAL !== undefined ? readAcc(prim.attributes.NORMAL) : new Float32Array(nv*3);
-      const UV = prim.attributes.TEXCOORD_0 !== undefined ? readAcc(prim.attributes.TEXCOORD_0) : new Float32Array(nv*2);
-      const J = prim.attributes.JOINTS_0 !== undefined ? readAcc(prim.attributes.JOINTS_0) : new Uint32Array(nv*4);
-      const W = prim.attributes.WEIGHTS_0 !== undefined ? readAcc(prim.attributes.WEIGHTS_0) : new Float32Array(nv*4);
+      const pAcc = prim.attributes.POSITION;
+      let primBase = posAccBase.get(pAcc);
+      let nv = 0;
+      if (primBase === undefined) {
+        primBase = vBase;
+        posAccBase.set(pAcc, primBase);
+        const P = readAcc(pAcc);
+        nv = P.length / 3;
+        const N = prim.attributes.NORMAL !== undefined ? readAcc(prim.attributes.NORMAL) : new Float32Array(nv*3);
+        const UV = prim.attributes.TEXCOORD_0 !== undefined ? readAcc(prim.attributes.TEXCOORD_0) : new Float32Array(nv*2);
+        let C = null;
+        if (prim.attributes.COLOR_0 !== undefined) {
+          const rawC = readAcc(prim.attributes.COLOR_0);
+          if (rawC.length === nv * 4) {
+            C = new Float32Array(nv * 3);
+            for (let k = 0; k < nv; k++) { C[k*3]=rawC[k*4]; C[k*3+1]=rawC[k*4+1]; C[k*3+2]=rawC[k*4+2]; }
+          } else C = new Float32Array(rawC);
+        } else {
+          C = new Float32Array(nv * 3); C.fill(1.0);
+        }
+        const J = prim.attributes.JOINTS_0 !== undefined ? readAcc(prim.attributes.JOINTS_0) : new Uint32Array(nv*4);
+        const W = prim.attributes.WEIGHTS_0 !== undefined ? readAcc(prim.attributes.WEIGHTS_0) : new Float32Array(nv*4);
+        posList.push(P); nrmList.push(N); uvList.push(UV); colList.push(C); jntList.push(J); wgtList.push(W);
+        vBase += nv;
+      } else {
+        nv = js.accessors[pAcc].count;
+      }
       const I = prim.indices !== undefined ? readAcc(prim.indices) : Uint32Array.from({length:nv},(_,k)=>k);
-      posList.push(P); nrmList.push(N); uvList.push(UV); jntList.push(J); wgtList.push(W);
       const shifted = new Uint32Array(I.length);
-      for(let k=0;k<I.length;k++) shifted[k] = I[k] + vBase;
-      idxList.push(shifted); vBase += nv;
+      for(let k=0;k<I.length;k++) shifted[k] = I[k] + primBase;
+      idxList.push(shifted);
       if (prim.material !== undefined && js.materials && js.materials[prim.material]) {
         const pbr = js.materials[prim.material].pbrMetallicRoughness || {};
         if (pbr.baseColorFactor) baseColor = [pbr.baseColorFactor[0], pbr.baseColorFactor[1], pbr.baseColorFactor[2]];
@@ -572,7 +593,7 @@ function parseGLB(buf) {
     }
   }
   function cat(arrs, Ctor){ const n=arrs.reduce((s,a)=>s+a.length,0), o=new Ctor(n); let p=0; for(const a of arrs){o.set(a,p);p+=a.length;} return o; }
-  const pos = cat(posList, Float32Array), nrm = cat(nrmList, Float32Array), uvs = cat(uvList, Float32Array);
+  const pos = cat(posList, Float32Array), nrm = cat(nrmList, Float32Array), uvs = cat(uvList, Float32Array), vcol = cat(colList, Float32Array);
   const jnt = cat(jntList, Uint32Array), wgt = cat(wgtList, Float32Array), tris = cat(idxList, Uint32Array);
 
   let joints = [], ibm = [];
@@ -607,7 +628,7 @@ function parseGLB(buf) {
   const height = (maxY > minY) ? (maxY - minY) : 1.0;
   const span = (maxX > minX) ? Math.hypot(maxX - minX, height, maxZ - minZ) : 2.0;
   const center = [(minX+maxX)*0.5 || 0, (minY+maxY)*0.45 || 0.5, (minZ+maxZ)*0.5 || 0];
-  const scObj = {nodes, order, joints, ibm, pos, nrm, uvs, jnt, wgt, tris, clips, baseColor, height, span, center,
+  const scObj = {nodes, order, joints, ibm, pos, nrm, uvs, vcol, jnt, wgt, tris, clips, baseColor, height, span, center,
                  glTex: null, hasTex: false, skinnedPos: new Float32Array(pos), skinnedNrm: new Float32Array(nrm)};
   if (texBlobUrl && gl) {
     const img = new Image();
@@ -699,16 +720,17 @@ const meshProg = gl ? compileProg(`#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNrm;
 layout(location=2) in vec2 aUv;
+layout(location=3) in vec3 aCol;
 uniform mat4 uVP;
 uniform vec3 uOffset;
-out vec3 vNrm; out vec3 vPos; out vec2 vUv;
+out vec3 vNrm; out vec3 vPos; out vec2 vUv; out vec3 vCol;
 void main(){
   vec3 wp = aPos + uOffset;
-  vPos = wp; vNrm = aNrm; vUv = aUv;
+  vPos = wp; vNrm = aNrm; vUv = aUv; vCol = aCol;
   gl_Position = uVP * vec4(wp, 1.0);
 }`, `#version 300 es
 precision highp float;
-in vec3 vNrm; in vec3 vPos; in vec2 vUv;
+in vec3 vNrm; in vec3 vPos; in vec2 vUv; in vec3 vCol;
 uniform vec3 uEye; uniform vec3 uColor; uniform float uAlpha; uniform float uHeight;
 uniform int uHasTex; uniform sampler2D uTex;
 out vec4 fragColor;
@@ -716,9 +738,10 @@ void main(){
   vec3 N = normalize(vNrm);
   vec3 V = normalize(uEye - vPos);
   if (dot(N, V) < 0.0) N = -N;
-  vec3 albedo = uColor;
-  if (uHasTex == 1) albedo *= texture(uTex, vUv).rgb;
-  else {
+  float isMetal = step(0.04, vCol.b - vCol.r);
+  vec3 albedo = mix(uColor * vCol, vCol, isMetal);
+  if (uHasTex == 1 && isMetal < 0.5) albedo = uColor * texture(uTex, vUv).rgb * vCol;
+  else if (isMetal < 0.5) {
     float groundAo = smoothstep(-0.02, 0.28 * max(uHeight, 0.35), vPos.y);
     albedo *= (0.76 + 0.24 * groundAo);
   }
@@ -730,9 +753,10 @@ void main(){
   float hemi = 0.5 + 0.5 * N.y;
   float rim = pow(1.0 - max(dot(N, V), 0.0), 2.5) * max(dot(N, Lrim), 0.0);
   vec3 H = normalize(Lkey + V);
-  float spec = pow(max(dot(N, H), 0.0), 34.0) * 0.24;
+  float spec = mix(pow(max(dot(N, H), 0.0), 34.0) * 0.24, pow(max(dot(N, H), 0.0), 60.0) * 0.62, isMetal);
+  vec3 specCol = mix(vec3(0.96,0.90,0.82), vec3(0.92,0.96,1.0), isMetal);
   vec3 lit = albedo * (0.20 + 0.16 * hemi + 0.70 * key + 0.14 * fill)
-           + vec3(0.96,0.90,0.82)*spec + vec3(0.35,0.58,0.82)*rim*0.44;
+           + specCol*spec + vec3(0.35,0.58,0.82)*rim*(0.44 + 0.26 * isMetal);
   fragColor = vec4(lit, uAlpha);
 }`) : null;
 
@@ -753,7 +777,7 @@ let showMesh = true, showBones = true, showPhysics = true, showTrail = true, sho
 let ribbonTrail = []; // [{base, tip}]
 
 const vaoMesh = gl ? gl.createVertexArray() : null;
-const bufPos = gl ? gl.createBuffer() : null, bufNrm = gl ? gl.createBuffer() : null, bufUv = gl ? gl.createBuffer() : null, bufIdx = gl ? gl.createBuffer() : null;
+const bufPos = gl ? gl.createBuffer() : null, bufNrm = gl ? gl.createBuffer() : null, bufUv = gl ? gl.createBuffer() : null, bufCol = gl ? gl.createBuffer() : null, bufIdx = gl ? gl.createBuffer() : null;
 const vaoLine = gl ? gl.createVertexArray() : null, bufLine = gl ? gl.createBuffer() : null;
 
 function bindToggle(id, getter, setter) {
@@ -879,6 +903,8 @@ function drawMeshScene(sc, vp, eye, color, alpha, offset=[0,0,0], allowTex=true)
   gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
   gl.bindBuffer(gl.ARRAY_BUFFER, bufUv); gl.bufferData(gl.ARRAY_BUFFER, sc.uvs, gl.DYNAMIC_DRAW);
   gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufCol); gl.bufferData(gl.ARRAY_BUFFER, sc.vcol, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 0, 0);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bufIdx); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, sc.tris, gl.DYNAMIC_DRAW);
   gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, "uVP"), false, vp);
   gl.uniform3fv(gl.getUniformLocation(meshProg, "uEye"), eye);

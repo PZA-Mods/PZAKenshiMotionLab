@@ -132,18 +132,21 @@ def settle(clip, sk, edge=5.0, target=None, edge_to=None, pole_to=None, loose=0.
 
 
 def settle_offhand(clip, sk):
-    """Settle the LEFT arm (`Bip01 L UpperArm`, `Forearm`, `Hand`) of a synthesized `.move.json` combat clip onto
-    Kenshi's exact 1-DOF elbow hinge (`th._limb`) inside `l_shoulder` and `l_hand` anatomical ROM bounds, using
-    across-the-palm `HOLD_L` grip orientation when the left hand is near the weapon hilt and neutral forearm
-    alignment when free (1H beats). Prevents post-hinge shoulder twist and wrist bend violations."""
+    """Settle the LEFT arm (`Bip01 L Clavicle`, `UpperArm`, `Forearm`, `Hand`) of a mixed `1h`/`2h` synthesized
+    `.move.json` combat clip onto Kenshi's exact 1-DOF elbow hinge (`th._limb`) inside `l_shoulder` and `l_hand`
+    anatomical ROM bounds. On `2h` frames, places the left palm at `-0.18 m` along `Bip01 Prop2` (`+0.50 m` on
+    polearms) with the `-8.4 cm` `th.PALM` wrist-behind-hilt offset (`HOLD_L`) and open-elbow chest clearance
+    (`>= 0.20 m`), matching `two_hands.always`."""
     if any(n not in sk.names for n in th.NAMES) or len(clip.times) < 4:
         return None
     R, P = th.world(clip, sk)
     i = {n: sk.names.index(n) for n in th.NAMES}
     T = len(clip.times)
-    ls = P[i['Bip01 L UpperArm']]
-    lh = P[i['Bip01 L Hand']]
-    K = R[i['Bip01 L Clavicle']]
+    lc = P[i['Bip01 L Clavicle']]
+    ls0 = P[i['Bip01 L UpperArm']]
+    lh_raw = P[i['Bip01 L Hand']]
+    K0 = R[i['Bip01 L Clavicle']]
+    C2 = R[i['Bip01 Spine2']]
     Wn, w = R[i[grip.PROP]], P[i[grip.PROP]]
     lu, lf = (float(np.linalg.norm(sk.rest_t[i['Bip01 L ' + b]])) for b in ('Forearm', 'Hand'))
     pri = ac.load_prior()['roles']
@@ -153,32 +156,70 @@ def settle_offhand(clip, sk):
     lim_ha = ac._role_bounds('l_hand', pri, 0.0)
     pv, nk = P[i['Bip01 Pelvis']], P[i['Bip01 Neck']]
     up = th._unit(nk - pv)
-    out_l = th._unit(ls - P[i['Bip01 R UpperArm']])
-    zl = R[i['Bip01 L UpperArm']][:, :, 2]
 
-    # Detect 2H proximity to weapon handle behind Prop2
+    # Detect 2H beats accurately from clip.frame_specs['weapon']['grip_w'] (when present) or hilt proximity
     d_blade = Wn[:, :, 1]
-    along_h = ((lh - w) * d_blade).sum(-1)
-    perp_d = np.linalg.norm((lh - w) - d_blade * along_h[:, None], axis=-1)
-    on_hilt = (perp_d < 0.14) & (along_h < 0.05) & (along_h > -0.35)
+    along_h = ((lh_raw - w) * d_blade).sum(-1)
+    fspecs = getattr(clip, 'frame_specs', None)
+    if fspecs and len(fspecs) == T and any('weapon' in fs for fs in fspecs):
+        w_raw = np.array([
+            1.0 if (fs.get('weapon') or {}).get('grip') == '2h'
+            else float((fs.get('weapon') or {}).get('grip_w', 0.0))
+            for fs in fspecs
+        ], dtype=float)
+        on_hilt = w_raw > 0.5
+        w_h = _smooth(np.clip(w_raw, 0.0, 1.0), 1)
+    else:
+        perp_d = np.linalg.norm((lh_raw - w) - d_blade * along_h[:, None], axis=-1)
+        on_hilt = (perp_d < 0.22) & (along_h < 0.08) & (along_h > -0.38)
+        w_h = _smooth(on_hilt.astype(float), 2)
 
+    hilt_along = 0.50 if (on_hilt.any() and float(np.median(along_h[on_hilt])) > 0.18) else -0.18
+    palm_target = w + d_blade * hilt_along
+
+    # Gentle left-clavicle protraction toward the hilt on 2H frames when reach requires it
+    max_reach = 0.965 * (lu + lf)
+    K = K0.copy()
+    ls = ls0.copy()
+    clav_vec = ls0 - lc
+    clav_len = np.maximum(np.linalg.norm(clav_vec, axis=-1, keepdims=True), 1e-6)
+    for fi in range(T):
+        if w_h[fi] > 0.02:
+            need_dir = th._unit(palm_target[fi] - lc[fi])
+            cur_dir = clav_vec[fi] / float(clav_len[fi, 0])
+            q_pro = mx.q_between(cur_dir, need_dir)
+            ang = 2.0 * float(np.arccos(np.clip(abs(q_pro[3]), 0.0, 1.0)))
+            max_ang = np.radians(16.0) * float(w_h[fi])
+            if ang > 1e-4:
+                q_use = mx.q_slerp(np.array([0.0, 0.0, 0.0, 1.0]), q_pro, min(1.0, max_ang / ang))
+                R_pro = mx.q_to_m3(mx.norm(q_use))
+                K[fi] = R_pro @ K0[fi]
+                ls[fi] = lc[fi] + R_pro @ clav_vec[fi]
+
+    out_l = th._unit(ls - P[i['Bip01 R UpperArm']])
     sg = np.radians(np.linspace(-105, 105, 35))
     tg = np.arange(24) * (2 * np.pi / 24)
     A = np.broadcast_to(tg[None, :, None], (T, len(tg), len(sg)))
     B = np.broadcast_to(sg[None, None, :], A.shape)
     s3 = (slice(None), None, None)
 
-    ax = th._unit(lh - ls)[s3]
-    pole0 = 0.85 * out_l[s3] - 0.75 * up[s3] + 0.20 * zl[s3]
-    pole0 = th._unit(pole0 - ax * (pole0 * ax).sum(-1, keepdims=True))
-    pole = th._ap(th.rot(ax * B[..., None]), pole0)
-    el, lh2 = th._elbow(np.broadcast_to(ls[s3], A.shape + (3,)), np.broadcast_to(lh[s3], A.shape + (3,)), lu, lf, pole)
-    LU, LF = th._limb(np.broadcast_to(ls[s3], el.shape), el, lh2, -pole)
-
-    # Candidate left hand orientation: around handle on 2H frames, neutral rest on 1H frames
+    # Candidate left hand orientation & palm-offset wrist target (`palm - H @ th.PALM` on 2H frames)
     z0 = np.zeros(A.shape)
     H_hilt = Wn[s3] @ th.rot(np.stack([z0, A, z0], -1)) @ th.HOLD_L
-    H_free = LF @ rest_ha
+    lh_hilt = palm_target[s3] - th._ap(H_hilt, th.PALM)
+    lh_free = np.broadcast_to(lh_raw[s3], lh_hilt.shape)
+    lh_cand = lh_free * (1.0 - w_h[:, None, None, None]) + lh_hilt * w_h[:, None, None, None]
+
+    ax = th._unit(lh_cand - ls[s3])
+    pole0 = 0.85 * out_l[s3] - 0.72 * up[s3]
+    pole0 = th._unit(pole0 - ax * (pole0 * ax).sum(-1, keepdims=True))
+    pole = th._ap(th.rot(ax * B[..., None]), pole0)
+    el, lh2 = th._elbow(np.broadcast_to(ls[s3], lh_cand.shape), lh_cand, lu, lf, pole)
+    LU, LF = th._limb(np.broadcast_to(ls[s3], el.shape), el, lh2, -pole)
+
+    # On 1H free frames, apply natural forearm neutral twist (`TWIST_L`) before bind wrist so palm faces inward cleanly
+    R_tw_l = th.rot(np.array([th.TWIST_L * 0.65, 0.0, 0.0]))
+    H_free = (LF @ R_tw_l) @ rest_ha
     LH_cand = np.where(on_hilt[:, None, None, None, None], H_hilt, H_free)
 
     bad_sh, far_sh = _outside(th._tr(K[s3]) @ LU, rest_sh, lim_sh)
@@ -187,29 +228,30 @@ def settle_offhand(clip, sk):
     off_el = np.linalg.norm(q_el - up[s3] * (q_el * up[s3]).sum(-1, keepdims=True), axis=-1)
     mid = 0.5 * (el + lh2) - pv[s3]
     off_mid = np.linalg.norm(mid - up[s3] * (mid * up[s3]).sum(-1, keepdims=True), axis=-1)
+    miss_h = np.linalg.norm(lh2 - lh_cand, axis=-1) * w_h[:, None, None]
 
     cost = ((bad_sh / 5.0) ** 2 + (bad_ha / 5.0) ** 2 + (far_sh / 85.0) ** 2 + (far_ha / 75.0) ** 2
-            + (th._over(0.19, off_el) / 0.03) ** 2 + (th._over(0.17, off_mid) / 0.03) ** 2 + (B / 1.5) ** 2)
+            + (th._over(0.20, off_el) / 0.028) ** 2 + (th._over(0.19, off_mid) / 0.028) ** 2
+            + (miss_h / 0.025) ** 2 + (B / 1.5) ** 2)
     way = _path(cost, (True, False), (0.12, 0.15))
     turn_opt = _smooth(np.unwrap(tg[way[:, 0]]))
     swing_opt = _smooth(sg[way[:, 1]])
 
-    ax1 = th._unit(lh - ls)
-    pole1 = 0.85 * out_l - 0.75 * up + 0.20 * zl
+    z1 = np.zeros(T)
+    H1_hilt = Wn @ th.rot(np.stack([z1, turn_opt, z1], -1)) @ th.HOLD_L
+    lh1_target = lh_raw * (1.0 - w_h[:, None]) + (palm_target - th._ap(H1_hilt, th.PALM)) * w_h[:, None]
+
+    ax1 = th._unit(lh1_target - ls)
+    pole1 = 0.85 * out_l - 0.72 * up
     pole1 = th._unit(pole1 - ax1 * (pole1 * ax1).sum(-1, keepdims=True))
     pole1 = th._ap(th.rot(ax1 * swing_opt[:, None]), pole1)
-    el1, lh1 = th._elbow(ls, lh, lu, lf, pole1)
+    el1, lh1 = th._elbow(ls, lh1_target, lu, lf, pole1)
     LU1, LF1 = th._limb(ls, el1, lh1, -pole1)
     LU1 = K @ _inside(th._tr(K) @ LU1, rest_sh, lim_sh)
-    # Re-aim forearm strictly on 1-DOF hinge from clamped LU1 toward lh1
     el_clamped = ls + LU1[:, :, 0] * lu
     LU1, LF1 = th._limb(ls, el_clamped, lh1, -pole1)
 
-    z1 = np.zeros(T)
-    H1_hilt = Wn @ th.rot(np.stack([z1, turn_opt, z1], -1)) @ th.HOLD_L
-    H1_free = LF1 @ rest_ha
-    # Smooth 1H <-> 2H wrist transition
-    w_h = _smooth(on_hilt.astype(float), 2)
+    H1_free = (LF1 @ R_tw_l) @ rest_ha
     LH1 = np.empty_like(H1_free)
     for fi in range(T):
         qh = mx.q_slerp(mx.m3_to_q(H1_free[fi]), mx.m3_to_q(H1_hilt[fi]), float(w_h[fi]))
@@ -219,13 +261,13 @@ def settle_offhand(clip, sk):
     LH1 = np.array([mx.q_to_m3(mx.norm(x)) for x in _smooth(Q_lh, 1)])
     LH1 = LF1 @ _inside(th._tr(LF1) @ LH1, rest_ha, lim_ha)
 
-    new = {'Bip01 L UpperArm': LU1, 'Bip01 L Forearm': LF1, 'Bip01 L Hand': LH1}
+    new = {'Bip01 L Clavicle': K, 'Bip01 L UpperArm': LU1, 'Bip01 L Forearm': LF1, 'Bip01 L Hand': LH1}
     for n, M in new.items():
         p = sk.names[sk.parents[i[n]]]
         Pm = new.get(p, R[sk.parents[i[n]]])
         old = clip.tracks.setdefault(i[n], {})
         old['r'] = th._quats(th._tr(Pm) @ M, np.asarray(old['r'][0] if 'r' in old else sk.rest_q[i[n]]))
-    return {'two_hand_frames': int(on_hilt.sum()), 'frames': T}
+    return {'two_hand_frames': int(on_hilt.sum()), 'frames': T, 'hilt_along_m': hilt_along}
 
 
 def lead_edge(clip, sk, most=75.0, ease=.12, since=None):
