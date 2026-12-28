@@ -27,7 +27,13 @@ WEAPON_MASS_KG = {
     "falling_sun": 12.0,
     "heavy": 12.0,
     "club": 3.5,
+    # the presets auto.WEAPON_PRESETS names beyond the classes above, by the class of their mesh
+    "naginata": 3.5,
+    "cleaver": 3.2,
+    "chopper": 3.2,
+    "greataxe": 3.2,
 }
+NO_WEAPON = ("unarmed", "none", "fists", "fist", "bare")      # names that mean empty hands: no mass at all
 
 
 def resolve_weapon_mass(weapon=None, weapon_kg=None):
@@ -37,27 +43,59 @@ def resolve_weapon_mass(weapon=None, weapon_kg=None):
     if not weapon:
         return 0.0
     key = str(weapon).strip().lower()
+    if key in NO_WEAPON:
+        return 0.0
     for preset, m in WEAPON_MASS_KG.items():
         if preset in key:
             return m
     return 2.0
 
 
-def _smooth_1d(arr, sigma_frames):
+def _smooth_1d(arr, sigma_frames, wrap=False):
+    """Gaussian blur. wrap: the samples are one cycle of a loop (last sample = first), blurred round the seam."""
     if len(arr) < 3 or sigma_frames <= 0.0:
         return arr.copy()
     r = max(1, int(np.ceil(2.5 * sigma_frames)))
     offs = np.arange(-r, r + 1, dtype=np.float64)
     k = np.exp(-0.5 * (offs / float(sigma_frames)) ** 2)
     k /= k.sum()
+    if wrap:
+        out = np.convolve(np.pad(np.asarray(arr, dtype=np.float64)[:-1], (r, r), mode="wrap"), k, mode="valid")
+        return np.append(out, out[0])
     return np.convolve(np.pad(arr, (r, r), mode="edge"), k, mode="valid")
 
 
-def _smooth_nd(arr, sigma_frames):
+def _smooth_nd(arr, sigma_frames, wrap=False):
     out = np.asarray(arr, dtype=np.float64).copy()
     for c in range(out.shape[1]):
-        out[:, c] = _smooth_1d(out[:, c], sigma_frames)
+        out[:, c] = _smooth_1d(out[:, c], sigma_frames, wrap)
     return out
+
+
+IK_JUMP_MAX_DEG = 65.0      # a leg solve that turns a thigh or shin further than this from where it was is a flip: refused
+
+
+def _torso_upright(W, roles_map, W_rest=None):
+    """1 while the torso stands as this body stands, 0 once it lies or is upside down (a roll, a fall, a get-up).
+
+    An upright body (a biped): the chest is above the hips. A body whose torso lies level at rest (a four-legged
+    animal, W_rest given): how far its hips have tipped from their rest attitude; turning on the spot does not count."""
+    top = next((roles_map[r] for r in ("chest", "neck", "head", "spine") if r in roles_map), None)
+    hip = roles_map.get("hips")
+    if top is None or hip is None:
+        return 1.0
+
+    def rise(M):
+        v = M[top][:3, 3] - M[hip][:3, 3]
+        n = float(np.linalg.norm(v))
+        return float(v[1]) / n if n > 1e-6 else 1.0
+
+    if W_rest is not None and rise(W_rest) < 0.70:
+        c = float((W[hip][:3, :3] @ W_rest[hip][:3, :3].T)[1, 1])
+    else:
+        c = rise(W)
+    x = float(np.clip((c - 0.50) / 0.30, 0.0, 1.0))
+    return x * x * (3.0 - 2.0 * x)
 
 
 def _convex_hull_2d(poly_pts):
@@ -290,10 +328,15 @@ def grade_balance(clip, sk, weapon=None, weapon_kg=None):
     }
 
 
-def refine_clip_balance(clip, sk, strength=0.65, weapon=None, weapon_kg=None, max_shift_m=0.14):
+def refine_clip_balance(clip, sk, strength=0.65, weapon=None, weapon_kg=None, max_shift_m=0.14, ends=None):
     """Cascadeur-style grounded weight-shift solver: shifts pelvis horizontal weight toward the
     active foot support polygon when quasi-static leans leave the ZMP unsupported, then re-locks
     planted feet via analytical 2-bone leg IK + world foot facing preservation.
+
+    The shift is left out while the torso is not upright (a roll, a fall, a get-up), and a leg solve that would turn
+    a thigh or shin more than IK_JUMP_MAX_DEG from where it was is refused, as the footskate cleanup refuses it.
+    ends: None = as the clip comes; "fade" = a one-shot, the shift fades to nothing at the first and last frame;
+    "wrap" = a loop (last frame = first), the shift is smoothed round the seam and closes.
     """
     w_kg = resolve_weapon_mass(weapon=weapon, weapon_kg=weapon_kg)
     before = compute_com_and_zmp(clip, sk, weapon_kg=w_kg)
@@ -316,7 +359,11 @@ def refine_clip_balance(clip, sk, strength=0.65, weapon=None, weapon_kg=None, ma
     quasi_static = np.exp(-((horiz_acc / 7.5) ** 2))
     hips_h = before["com"][:, 1] - before["floor_y"]
     standing_gate = np.clip((hips_h - 0.40) / 0.25, 0.0, 1.0)
-    gate = before["grounded"].astype(np.float64) * quasi_static * standing_gate * float(np.clip(strength, 0.0, 1.0))
+    W_rest = sk.world_rest()
+    # Snapshot world poses BEFORE moving the pelvis: planted feet stay anchored to them, and they say where the torso is
+    W_pre = [footskate._fk_all(clip, sk, fi) for fi in range(T)]
+    upright = np.array([_torso_upright(W_pre[fi], roles_map, W_rest) for fi in range(T)], dtype=np.float64)
+    gate = before["grounded"].astype(np.float64) * quasi_static * standing_gate * upright * float(np.clip(strength, 0.0, 1.0))
 
     raw_delta_xz = (before["zmp_target"] - before["zmp"]) * gate[:, None]
     mags = np.linalg.norm(raw_delta_xz, axis=1, keepdims=True)
@@ -324,10 +371,16 @@ def refine_clip_balance(clip, sk, strength=0.65, weapon=None, weapon_kg=None, ma
     raw_delta_xz = np.where(mags > cap, raw_delta_xz * (cap / np.maximum(mags, 1e-9)), raw_delta_xz)
 
     # Wide temporal smoothing (~0.18 s sigma) so weight transfer feels organic and never adds hip jerk
-    smooth_delta_xz = _smooth_nd(raw_delta_xz, max(2.0, 0.18 / dt))
-    # Fade to zero on airborne frames so flight takeoffs stay crisp
-    air_gate = _smooth_1d(before["grounded"].astype(np.float64), max(1.5, 0.08 / dt))
-    smooth_delta_xz *= air_gate[:, None]
+    wrap = ends == "wrap"
+    smooth_delta_xz = _smooth_nd(raw_delta_xz, max(2.0, 0.18 / dt), wrap)
+    # Fade to zero on airborne frames so flight takeoffs stay crisp, and wherever the torso is not upright
+    air_gate = _smooth_1d(before["grounded"].astype(np.float64), max(1.5, 0.08 / dt), wrap)
+    smooth_delta_xz *= (air_gate * upright)[:, None]
+    if ends == "fade":
+        span = float(ts[-1] - ts[0])
+        f = max(1e-6, min(0.20, 0.25 * span))
+        u = np.clip(np.minimum(ts - ts[0], ts[-1] - ts) / f, 0.0, 1.0)
+        smooth_delta_xz *= (u * u * (3.0 - 2.0 * u))[:, None]
 
     max_applied = float(np.max(np.linalg.norm(smooth_delta_xz, axis=1)))
     if max_applied < 1e-4:
@@ -337,15 +390,13 @@ def refine_clip_balance(clip, sk, strength=0.65, weapon=None, weapon_kg=None, ma
         rep["zmp_outside_after_m"] = rep["zmp_outside_before_m"]
         return rep
 
-    # Snapshot planted foot world positions & orientations BEFORE moving pelvis so stance feet stay anchored
+    # Planted foot world positions & orientations BEFORE moving pelvis, so stance feet stay anchored
     from . import anatomy_critic as ac
-    W_pre = [footskate._fk_all(clip, sk, fi) for fi in range(T)]
     leg_chains = [
         (sd, roles_map.get(sd + "_thigh"), roles_map.get(sd + "_knee"), roles_map.get(sd + "_foot"))
         for sd in ("l", "r")
     ]
     leg_chains = [(sd, th_i, kn_i, ft_i) for (sd, th_i, kn_i, ft_i) in leg_chains if None not in (th_i, kn_i, ft_i)]
-    W_rest = sk.world_rest()
     leg_reach = {}
     foot_pre = {}
     foot_rot_pre = {}
@@ -377,7 +428,8 @@ def refine_clip_balance(clip, sk, strength=0.65, weapon=None, weapon_kg=None, ma
             hip_new = W_pre[fi][th_i][:3, 3] + shift_w
             diff = hip_new - foot_pre[sd][fi]
             dist = float(np.linalg.norm(diff))
-            lim = leg_reach[sd]
+            # a leg the clip already holds straighter than the limit keeps that: only what the shift adds is taken back
+            lim = max(leg_reach[sd], float(np.linalg.norm(W_pre[fi][th_i][:3, 3] - foot_pre[sd][fi])))
             if dist > lim and dist > 1e-6:
                 shift_w -= (diff / dist) * (dist - lim)
         applied_shifts[fi] = float(np.linalg.norm(shift_w))
@@ -396,7 +448,10 @@ def refine_clip_balance(clip, sk, strength=0.65, weapon=None, weapon_kg=None, ma
 
     l_th = roles_map.get("l_thigh")
     r_th = roles_map.get("r_thigh")
+    ik_refused = 0
     for fi in range(T):
+        if applied_shifts[fi] < 1e-6:        # the pelvis did not move on this frame: its legs stay as they are
+            continue
         W = footskate._fk_all(clip, sk, fi)
         if l_th is not None and r_th is not None:
             left_v = W[l_th][:3, 3] - W[r_th][:3, 3]
@@ -425,6 +480,14 @@ def refine_clip_balance(clip, sk, strength=0.65, weapon=None, weapon_kg=None, ma
             q_kn_new = mx.q_mul(sk.rest_q[kn_i], qs_kn)
             R_kn_final_w = R_th_new_w @ mx.q_to_m3(q_kn_new)
             q_ft_keep = mx.m3_to_q(R_kn_final_w.T @ foot_rot_pre[sd][fi])
+            # Jump guard (as footskate.cleanup_footskate): a solve that flips the leg is refused, the leg stays
+            q_th_old = clip.tracks[th_i]["r"][fi]
+            q_kn_old = clip.tracks[kn_i]["r"][fi]
+            th_jump = float(np.degrees(2.0 * np.arccos(np.clip(abs(np.dot(mx.norm(q_th_old), mx.norm(q_th_new))), 0.0, 1.0))))
+            kn_jump = float(np.degrees(2.0 * np.arccos(np.clip(abs(np.dot(mx.norm(q_kn_old), mx.norm(q_kn_new))), 0.0, 1.0))))
+            if th_jump > IK_JUMP_MAX_DEG or kn_jump > IK_JUMP_MAX_DEG:
+                ik_refused += 1
+                continue
             clip.tracks[th_i]["r"][fi] = q_th_new
             clip.tracks[kn_i]["r"][fi] = q_kn_new
             clip.tracks[ft_i]["r"][fi] = mx.q_slerp(clip.tracks[ft_i]["r"][fi], q_ft_keep, w_f)
@@ -432,10 +495,15 @@ def refine_clip_balance(clip, sk, strength=0.65, weapon=None, weapon_kg=None, ma
     for _, th_i, kn_i, ft_i in leg_chains:
         for bi in (th_i, kn_i, ft_i):
             clip.tracks[bi]["r"] = amor.unroll_quaternions(clip.tracks[bi]["r"])
+            if wrap:
+                clip.tracks[bi]["r"][-1] = clip.tracks[bi]["r"][0]
+    if wrap:
+        tr_root["t"][-1, 1] = tr_root["t"][0, 1]
     max_applied = float(applied_shifts.max()) if len(applied_shifts) else 0.0
 
     after = grade_balance(clip, sk, weapon_kg=w_kg)
     after["max_pelvis_shift_m"] = round(max_applied, 4)
+    after["leg_solves_refused"] = ik_refused
     after["zmp_outside_before_m"] = round(
         float(np.max(before["zmp_outside_m"][before["grounded"]])) if before["grounded"].any() else 0.0, 4
     )

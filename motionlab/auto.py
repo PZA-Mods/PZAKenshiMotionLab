@@ -435,15 +435,21 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
              moving_cam=False, strict_conf=False, capture=None, mirror=False, make_gif=True,
              skip_footskate=False, skip_masked_spans=False, weapon=None,
              blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None,
-             lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None, lead_edge=False,
+             lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None, lead_edge=None,
              likeness="report", hinges=True, apply_balance=False, balance_strength=0.65,
-             hip_footwork=True, hip_footwork_strength=0.60,
+             hip_footwork=False, hip_footwork_strength=0.60,
              trim=None, cloud_mode=False, mesh_bytes=None, skel_bytes=None):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline.
 
     likeness: "report" (default) scores the written .skeleton against Kenshi's own clips and puts the result in the
     report; "strict" also raises LikenessFailed when a knee or elbow leaves its hinge; "off" skips it.
     hinges: put knees and elbows back on their one axis as the last step (hinge.py); hands, feet and weapon stay.
+    lead_edge: None (default) lets a two-handed bladed sheet turn it on; False keeps it off whatever the sheet says;
+    True, a number of degrees or (degrees, seconds) turns it on as described at the step itself.
+    hip_footwork: off by default, so a clip that is only brought over (a re-export, a get-up, a knockdown) comes out
+    as it went in; True adds the hip-pivot / lean / footwork pass (locomotion_physics.py).
+    report["anatomy"] is always the grade of the clip as it is written; "violations_after_repair" keeps what the
+    repair step alone had reached.
     cloud_mode: skips full-frame CPU GIF encoding and renders a fast 6-frame `contact_sheet.png` + WebGL `.glb`."""
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(src_path))[0]
@@ -493,13 +499,13 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
                     two_hands = "always"
                 if handle is None:
                     handle = "pole" if is_pole_spec else "sword"
-                if lead_edge is False and not is_blunt_spec:
+                if lead_edge is None and not is_blunt_spec:
                     lead_edge = True
             elif any(g == "2h" for g in armed_grips):
                 grip = "2h"
                 if handle is None:
                     handle = "pole" if is_pole_spec else "sword"
-                if lead_edge is False and not is_blunt_spec:
+                if lead_edge is None and not is_blunt_spec:
                     lead_edge = True
         clip, synth_tel = passes.synthesize(drv, synth_spec, fps=fps, name=clip_name)
         report["ingest"] = "movespec"
@@ -608,13 +614,15 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     if hip_footwork and not lock_stance_legs:
         from . import locomotion_physics as lp_mod
         lp_rep = lp_mod.refine_hip_and_footwork(
-            clip, m.skeleton, weapon=w_kind_hint, strength=float(hip_footwork_strength)
+            clip, m.skeleton, weapon=w_kind_hint, strength=float(hip_footwork_strength), loop=True if loop else None
         )
         report["hip_footwork"] = lp_rep
         report["balance"] = lp_rep.get("balance") or bal_mod.grade_balance(clip, m.skeleton, weapon=w_kind_hint)
     elif apply_balance:
+        from . import locomotion_physics as lp_mod
         report["balance"] = bal_mod.refine_clip_balance(
-            clip, m.skeleton, strength=float(balance_strength), weapon=w_kind_hint
+            clip, m.skeleton, strength=float(balance_strength), weapon=w_kind_hint,
+            ends="wrap" if (loop or lp_mod.is_loop(clip, m.skeleton)) else "fade"      # a loop stays closed, a one-shot keeps its ends
         )
     else:
         report["balance"] = bal_mod.grade_balance(clip, m.skeleton, weapon=w_kind_hint)
@@ -664,13 +672,14 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
                 clamped = weapon_arm._inside(rels, rest_lh, lim_lh)
                 clip.tracks[bi_lh]["r"] = amor.unroll_quaternions(np.array([mx.m3_to_q(M) for M in clamped]))
 
-    if two_hands == "always" or hinges:
-        final_anat = ac.grade_clip(clip, m.skeleton, margin_deg=5.0)
-        if final_anat["total_violations"] <= report["anatomy"]["violations_after"]:
-            anat = dict(anat, after=final_anat, passed=final_anat["passed"])
-            report["anatomy"]["passed"] = final_anat["passed"]
-            report["anatomy"]["violations_after"] = final_anat["total_violations"]
-            report["anatomy"]["worst_excess_deg"] = final_anat["worst_excess_deg"]
+    # The grade that counts is the one of the clip as it is written: every later step (grounding, footwork, grip,
+    # pace, hinges) has run by now. What the repair step alone had reached stays beside it.
+    final_anat = ac.grade_clip(clip, m.skeleton, margin_deg=5.0)
+    anat = dict(anat, after=final_anat, passed=final_anat["passed"])
+    report["anatomy"]["violations_after_repair"] = report["anatomy"]["violations_after"]
+    report["anatomy"]["passed"] = final_anat["passed"]
+    report["anatomy"]["violations_after"] = final_anat["total_violations"]
+    report["anatomy"]["worst_excess_deg"] = final_anat["worst_excess_deg"]
 
     # Automatic FCS Combat Technique Classification (+ closed-loop beat choreographer feedback for .move.json)
     from . import combat_eval

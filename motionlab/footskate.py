@@ -136,6 +136,10 @@ def _solve_2bone_leg_ik_world(p_hip, p_knee, p_foot, target_foot, fwd_hint):
     return R_hip, R_knee
 
 
+HEEL_RAISE_START_M = 0.012     # an ankle this far above its floor height with the toe still down begins to count as a heel raise
+HEEL_RAISE_FULL_M = 0.035      # and from here on its height is kept in full
+
+
 def _cosine_ramp(u):
     u = float(np.clip(u, 0.0, 1.0))
     return 0.5 - 0.5 * np.cos(np.pi * u)
@@ -222,11 +226,27 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
 
     for sd, _, _, _, _ in leg_chains:
         floor_y = floor_y_map[sd]
+        tp = toe_pos[sd]
+        tf_y = toe_floor_map[sd]
         for i0, i1 in intervals[sd]:
+            fp = foot_pos[sd][i0:i1]
+            # A heel raise: the ankle is up while the toe stays on the floor (a push-off, a tiptoe, a pivot on the ball).
+            # Its height is the motion, not jitter, so it is kept, and the toe is what stays in place.
+            if tp is not None and tf_y is not None:
+                up = np.clip((fp[:, 1] - floor_y - HEEL_RAISE_START_M) / (HEEL_RAISE_FULL_M - HEEL_RAISE_START_M), 0.0, 1.0)
+                heel = up * up * (3.0 - 2.0 * up) * (tp[i0:i1, 1] <= tf_y + float(height_margin) * 0.85)
+            else:
+                heel = np.zeros(i1 - i0, dtype=np.float64)
             # Robust median XZ center resists boundary swing frames on noisy SOMA-X / GEM-X captures
-            c_xz = np.median(foot_pos[sd][i0:i1, [0, 2]], axis=0)
-            c_lock = np.array([c_xz[0], floor_y, c_xz[1]], dtype=np.float64)
-            foot_target[sd][i0:i1] = c_lock[None, :]
+            flat = heel < 0.5
+            c_xz = np.median(fp[flat][:, [0, 2]] if flat.any() else fp[:, [0, 2]], axis=0)
+            lock = np.column_stack([np.full(i1 - i0, c_xz[0]), np.full(i1 - i0, floor_y), np.full(i1 - i0, c_xz[1])])
+            if heel.any():
+                t_xz = np.median(tp[i0:i1][:, [0, 2]], axis=0)                 # where the toe is planted
+                pivot = fp.copy()
+                pivot[:, [0, 2]] += t_xz[None, :] - tp[i0:i1][:, [0, 2]]       # the ankle moved by what puts the toe back there
+                lock = lock * (1.0 - heel[:, None]) + pivot * heel[:, None]
+            foot_target[sd][i0:i1] = lock
             plant_weight[sd][i0:i1] = 1.0
             # Blend smoothly before i0 and after i1
             bf = int(blend_frames)
@@ -234,11 +254,11 @@ def cleanup_footskate(clip, sk, height_margin=0.055, vel_thresh=0.35, min_plant_
                 w = _cosine_ramp(1.0 - float(k) / float(bf + 1))
                 if i0 - k >= 0 and plant_weight[sd][i0 - k] < w:
                     plant_weight[sd][i0 - k] = w
-                    delta = c_lock - foot_pos[sd][i0]
+                    delta = lock[0] - foot_pos[sd][i0]
                     foot_target[sd][i0 - k] = foot_pos[sd][i0 - k] + w * delta
                 if i1 - 1 + k < T and plant_weight[sd][i1 - 1 + k] < w:
                     plant_weight[sd][i1 - 1 + k] = w
-                    delta = c_lock - foot_pos[sd][i1 - 1]
+                    delta = lock[-1] - foot_pos[sd][i1 - 1]
                     foot_target[sd][i1 - 1 + k] = foot_pos[sd][i1 - 1 + k] + w * delta
 
     # Phase 3: project root into leg-reach sphere intersection (prevents rigid hyperextension pops)

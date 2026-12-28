@@ -1,0 +1,30 @@
+{
+ "format": "pza.move.spec", "version": 1, "name": "overhead_slam_natural",
+ "note": "Two-handed overhead slam with full shoulder coil, forward step lunge, committed torso follow-through, and recovery to middle guard. Units: pelvis heights and degrees; x = left, y = up, z = forward at the start.",
+ "length_s": 2.2,
+ "ankle_height": 0.09,
+ "weapon": {"dom": "R", "blade_len": 0.85, "grip_sep": 0.15},
+ "stance_L": [[0.0, 0.5], [0.82, 2.2]],
+ "stance_R": [[0.0, 2.2]],
+ "beats": [
+  {"t": 0.0, "tag": "start", "grip": "1h_R",
+   "pelvis": {"pos": [0, 0.97, 0], "rot_deg": [4, -6, 0]}, "chest_deg": [4, -4, 0], "head_deg": [-3, 10, 0],
+   "hand_rel": {"R": [-0.22, 0.04, 0.24], "L": [0.24, -0.02, 0.12]}, "dir": [0.02, -0.22, 0.98], "roll_deg": 0,
+   "l_foot": [0.11, 0.09, 0.02], "r_foot": [-0.11, 0.09, -0.02]},
+  {"t": 0.5, "tag": "windup", "grip": "2h",
+   "pelvis": {"pos": [0, 0.95, -0.03], "rot_deg": [-5, -18, 0]}, "chest_deg": [-12, -12, 0], "head_deg": [10, 22, 0],
+   "hand_rel": {"R": [-0.07, 0.88, 0.08], "L": [-0.05, 0.78, 0.20]}, "dir": [-0.04, 0.52, -0.85]},
+  {"t": 0.95, "tag": "impact", "ease": "fall", "grip": "2h",
+   "pelvis": {"pos": [0, 0.80, 0.31], "rot_deg": [22, 4, 0]}, "chest_deg": [18, 4, 0], "head_deg": [-12, -6, 0],
+   "hand_rel": {"R": [-0.03, 0.12, 0.48], "L": [-0.02, 0.18, 0.34]}, "dir": [0.02, -0.52, 0.85],
+   "l_foot": [0.12, 0.09, 0.54],
+   "arc": {"plane_normal": [1, 0, 0], "sweep_deg": 145, "timing": "strike"}},
+  {"t": 1.25, "tag": "hold", "ease": "lin",
+   "pelvis": {"pos": [0, 0.79, 0.32], "rot_deg": [23, 4, 0]}, "chest_deg": [19, 4, 0], "head_deg": [-12, -6, 0],
+   "hand_rel": {"R": [-0.03, 0.10, 0.49], "L": [-0.02, 0.16, 0.35]}, "dir": [0.02, -0.55, 0.83]},
+  {"t": 1.8, "tag": "guard", "grip": "2h",
+   "pelvis": {"pos": [0, 0.92, 0.30], "rot_deg": [6, -6, 0]}, "chest_deg": [5, -3, 0], "head_deg": [-4, 8, 0],
+   "hand_rel": {"R": [-0.06, 0.24, 0.36], "L": [-0.05, 0.16, 0.23]}, "dir": [-0.02, 0.55, 0.83]},
+  {"t": 2.2, "tag": "end", "pelvis": {"pos": [0, 0.94, 0.30], "rot_deg": [6, -6, 0]}, "chest_deg": [5, -3, 0], "head_deg": [-4, 8, 0]}
+ ]
+}

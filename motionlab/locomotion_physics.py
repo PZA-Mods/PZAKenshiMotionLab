@@ -11,17 +11,24 @@ import numpy as np
 from . import balance, footskate, mathx as mx, reference
 
 MAX_HIP_LAG_RAD = np.radians(12.0)      # subtle pelvis-behind-chest whip on fast turns (TurnHipRules)
-MAX_LEAN_RAD = np.radians(9.0)          # centripetal/acceleration lean (TurnHipRules: Up x SmoothAccel)
+MAX_LEAN_RAD = np.radians(9.0)          # centripetal/acceleration lean (TurnHipRules: Cross(UnitY, SmoothAccel))
 MAX_HIP_ROLL_RAD = np.radians(4.5)      # athletic hip drop toward unloaded leg (FootIkRules)
 HIP_LAG_DURATION_S = 0.14               # TurnHipRules.HipLagDuration
 LEAN_SMOOTH_DURATION_S = 0.22           # TurnHipRules.LeanSmoothDuration
 LEAN_PER_MPS2 = 0.0175                  # 10 m/s^2 (1 g) -> ~10 deg (TurnHipRules.LeanPerAccel * 10)
 FOOT_LIFT_FADE_START_M = 0.03           # FootIkRules ground-lock fade band (metres above floor)
 FOOT_LIFT_FADE_END_M = 0.16
+END_FADE_S = 0.20                       # a one-shot's changes fade to nothing over this long at both ends
+LOOP_SEAM_DEG = 0.5                     # first and last frame this close in every bone: the clip is a loop
+LOOP_SEAM_M = 0.002
 
 
-def damp_spring_1d(target, dt, duration):
-    """Exact critically-damped spring filter (TurnHipRules.DampSpring, zero overshoot)."""
+def damp_spring_1d(target, dt, duration, wrap=False):
+    """Exact critically-damped spring filter (TurnHipRules.DampSpring, zero overshoot).
+
+    wrap: the samples are one cycle of a loop whose last sample is its first again (plus a whole number of turns
+    for an angle). The spring then runs round the loop until it has settled, so the result closes as the input
+    does: out[-1] - out[0] == target[-1] - target[0]. Without it the spring starts at rest on the first sample."""
     arr = np.asarray(target, dtype=np.float64)
     T = len(arr)
     if T < 2:
@@ -33,15 +40,64 @@ def damp_spring_1d(target, dt, duration):
     out = np.empty(T, dtype=np.float64)
     val = float(arr[0])
     vel = 0.0
-    out[0] = val
-    for i in range(1, T):
-        tgt = float(arr[i])
+
+    def advance(tgt):
+        nonlocal val, vel
         chg = val - tgt
         tmp = (vel + chg * omega) * step
         vel = (vel - tmp * omega) * e
         val = tgt + (chg + tmp) * e
+
+    turn = float(arr[-1] - arr[0]) if wrap else 0.0
+    if wrap:
+        cycles = max(2, int(np.ceil(6.0 * d / max(step * (T - 1), 1e-9))))   # six time constants of warm-up
+        for _ in range(cycles):
+            for i in range(1, T):
+                advance(float(arr[i]))
+            val -= turn                                                      # the next cycle starts where this one did
+    out[0] = val
+    for i in range(1, T):
+        advance(float(arr[i]))
         out[i] = val
+    if wrap:
+        out[-1] = out[0] + turn
     return out
+
+
+def is_loop(clip, sk=None):
+    """True when the clip's last frame is its first again: every rotation within LOOP_SEAM_DEG, every height within
+    LOOP_SEAM_M (the root may have travelled along the ground)."""
+    for tr in clip.tracks.values():
+        if "r" in tr:
+            a, b = np.asarray(tr["r"][0], float), np.asarray(tr["r"][-1], float)
+            d = abs(float(np.dot(a, b))) / max(float(np.linalg.norm(a) * np.linalg.norm(b)), 1e-12)
+            if np.degrees(2.0 * np.arccos(min(1.0, d))) > LOOP_SEAM_DEG:
+                return False
+        if "t" in tr and abs(float(tr["t"][0][1] - tr["t"][-1][1])) > LOOP_SEAM_M:
+            return False
+    return True
+
+
+def end_fade(ts, fade_s=END_FADE_S):
+    """Weights 0 at the first and last frame rising smoothly to 1 inside the clip (a quarter of the clip at most)."""
+    ts = np.asarray(ts, dtype=np.float64)
+    span = float(ts[-1] - ts[0])
+    f = max(1e-6, min(float(fade_s), 0.25 * span))
+    u = np.clip(np.minimum(ts - ts[0], ts[-1] - ts) / f, 0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)
+
+
+def _gradient(arr, ts, wrap=False):
+    """d/dt along axis 0. wrap: the last sample is the first one again (plus whatever the loop travels), so the ends
+    get the same centred difference as every other frame and the result closes."""
+    arr = np.asarray(arr, dtype=np.float64)
+    if not wrap or len(arr) < 4:
+        return np.gradient(arr, ts, axis=0)
+    go = arr[-1] - arr[0]
+    period = float(ts[-1] - ts[0])
+    ext = np.concatenate([arr[-3:-1] - go, arr, arr[1:3] + go], axis=0)
+    ets = np.concatenate([ts[-3:-1] - period, ts, ts[1:3] + period])
+    return np.gradient(ext, ets, axis=0)[2:-2]
 
 
 def landing_dip_curve(t_rel, down_speed_mps, max_dip_m=0.055):
@@ -64,11 +120,15 @@ def _ground_lock_weight(height_above_floor_m):
     return float(1.0 - u * u * (3.0 - 2.0 * u))
 
 
-def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60):
+def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60, loop=None):
     """Apply Active Ragdoll / PZAMeitouMotion hip-pivot, centripetal lean, pelvic roll,
     landing knee-dip, weapon-aware ZMP weight shift, and toe-off footwork articulation.
 
     Preserves planted foot contacts via 2-bone analytical leg IK and returns telemetry.
+
+    loop: True = the clip is a loop (its last frame is its first): every filter runs round the loop, so the seam
+    stays closed. False = a one-shot: every change fades to nothing at both ends, so the first and last frame stay
+    as they were given. None (default) = a loop if is_loop() says so.
     """
     ts = np.asarray(clip.times, dtype=np.float64)
     T = len(ts)
@@ -82,6 +142,8 @@ def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60
     s_amt = float(np.clip(strength, 0.0, 1.0))
     if s_amt <= 1e-4:
         return {"skipped": "zero_strength"}
+    wrap = bool(is_loop(clip, sk) if loop is None else loop)
+    env = np.ones(T, dtype=np.float64) if wrap else end_fade(ts)
 
     # 1. Snapshot world poses and original foot anchor positions before hip dynamics
     W_all = [footskate._fk_all(clip, sk, fi) for fi in range(T)]
@@ -107,15 +169,19 @@ def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60
     yaw_unwrapped = np.unwrap(np.arctan2(fwd[:, 0], fwd[:, 2]))
 
     # 2. TurnHipRules: critically-damped hip yaw lag & smoothed horizontal acceleration lean
-    hip_yaw_lagged = damp_spring_1d(yaw_unwrapped, dt, HIP_LAG_DURATION_S)
+    hip_yaw_lagged = damp_spring_1d(yaw_unwrapped, dt, HIP_LAG_DURATION_S, wrap=wrap)
     hip_lag = np.clip((hip_yaw_lagged - yaw_unwrapped) * 0.55 * s_amt, -MAX_HIP_LAG_RAD * s_amt, MAX_HIP_LAG_RAD * s_amt)
 
-    vel_xz = np.gradient(hip_pos[:, [0, 2]], ts, axis=0)
+    vel_xz = _gradient(hip_pos[:, [0, 2]], ts, wrap)
     raw_acc_xz = np.gradient(vel_xz, ts, axis=0)
+    if wrap and T >= 4:                       # a loop's velocity closes, so its acceleration is taken round the seam
+        period = float(ts[-1] - ts[0])
+        ext = np.concatenate([vel_xz[-3:-1], vel_xz, vel_xz[1:3]], axis=0)
+        raw_acc_xz = np.gradient(ext, np.concatenate([ts[-3:-1] - period, ts, ts[1:3] + period]), axis=0)[2:-2]
     acc_norm = np.linalg.norm(raw_acc_xz, axis=1, keepdims=True)
     raw_acc_xz = np.where(acc_norm > 18.0, raw_acc_xz * (18.0 / np.maximum(acc_norm, 1e-9)), raw_acc_xz)
-    smooth_ax = damp_spring_1d(raw_acc_xz[:, 0], dt, LEAN_SMOOTH_DURATION_S)
-    smooth_az = damp_spring_1d(raw_acc_xz[:, 1], dt, LEAN_SMOOTH_DURATION_S)
+    smooth_ax = damp_spring_1d(raw_acc_xz[:, 0], dt, LEAN_SMOOTH_DURATION_S, wrap=wrap)
+    smooth_az = damp_spring_1d(raw_acc_xz[:, 1], dt, LEAN_SMOOTH_DURATION_S, wrap=wrap)
 
     # 3. FootIkRules: subtle hip roll toward the lower/unloaded foot + LandingRules knee dip
     l_h = np.maximum(0.0, lf_pos[:, 1] - floor_y)
@@ -124,11 +190,11 @@ def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60
     w_r_gnd = np.array([_ground_lock_weight(h) for h in r_h], dtype=np.float64)
     # Positive roll around local +Z drops left hip when right foot is higher/more loaded
     raw_roll = np.clip((r_h - l_h) * 0.22 * s_amt, -MAX_HIP_ROLL_RAD * s_amt, MAX_HIP_ROLL_RAD * s_amt)
-    hip_roll = damp_spring_1d(raw_roll, dt, 0.14)
+    hip_roll = damp_spring_1d(raw_roll, dt, 0.14, wrap=wrap)
 
     # Detect airborne -> grounded landing touchdowns for critically-damped knee dip (LandingRules)
     air_mask = (w_l_gnd < 0.25) & (w_r_gnd < 0.25)
-    hip_vy = np.gradient(hip_pos[:, 1], ts)
+    hip_vy = _gradient(hip_pos[:, 1], ts, wrap)
     dip_y = np.zeros(T, dtype=np.float64)
     landings = 0
     for fi in range(2, T):
@@ -136,8 +202,17 @@ def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60
             down_v = max(0.0, float(-hip_vy[fi - 1]))
             if down_v > 0.55:
                 landings += 1
-                for k in range(fi, min(T, fi + int(round(0.45 / dt)))):
-                    dip_y[k] = max(dip_y[k], landing_dip_curve(float(ts[k] - ts[fi]), down_v, max_dip_m=0.050 * s_amt))
+                n_dip = int(round(0.45 / dt))
+                for j in range(n_dip):
+                    k = fi + j
+                    if k >= T:
+                        if not wrap:
+                            break
+                        k = (k - (T - 1)) % (T - 1)       # a loop's landing settles on into its first frames
+                    dip_y[k] = max(dip_y[k], landing_dip_curve(float(j * dt), down_v, max_dip_m=0.050 * s_amt))
+    if wrap:
+        dip_y[-1] = dip_y[0]
+    dip_y *= env
 
     # Apply subtle dip to root Y and dynamic hip lag/roll/lean to Pelvis (with partial counter-turn on Spine/Neck)
     tr0_t = np.asarray(clip.tracks[0]["t"], dtype=np.float64).copy()
@@ -160,12 +235,14 @@ def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60
     max_roll_deg = 0.0
 
     for fi in range(T):
-        # Fade out hip lean/roll cleanly on frames where body is down/prone
-        upright = float(np.clip((hip_pos[fi, 1] - floor_y - 0.50) / 0.25, 0.0, 1.0))
+        # Fade out hip lean/roll cleanly on frames where body is down/prone, lying or upside down (a roll), and at
+        # both ends of a one-shot
+        upright = float(np.clip((hip_pos[fi, 1] - floor_y - 0.50) / 0.25, 0.0, 1.0)) * balance._torso_upright(W_all[fi], roles_map) * float(env[fi])
         if upright <= 0.05:
             continue
-        # Centripetal lean axis in world space: Up x SmoothAccel = (-az, 0, ax)
-        lx_w, lz_w = -smooth_az[fi], smooth_ax[fi]
+        # Centripetal lean axis in world space, as TurnHipRules.BuildOutput: Cross(UnitY, SmoothAccel) = (az, 0, -ax).
+        # A turn about it by a positive angle tips the top of the body toward the acceleration (into the turn).
+        lx_w, lz_w = smooth_az[fi], -smooth_ax[fi]
         lmag = float(np.hypot(lx_w, lz_w))
         lean_ang = min(MAX_LEAN_RAD * s_amt, lmag * LEAN_PER_MPS2 * 0.55 * s_amt) * upright
         q_lean_w = mx.q_identity()
@@ -190,15 +267,19 @@ def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60
             q_new = -q_new
         hip_qs[fi] = q_new
 
-        # Counter-rotate lower spine partially so upper body/weapon/chest keeps its exact strike line while hips whip!
+        # The spine keeps the world turn it had, so chest and weapon stay on their strike line while the hips whip
+        # and roll under them; only the lean goes on up, as the whole body leans.
         if spine_qs is not None:
-            q_counter_w = mx.q_axis_angle(np.array([0.0, 1.0, 0.0]), -0.75 * lag_ang)
-            R_sp_new = mx.q_to_m3(q_counter_w) @ W_all[fi][spine_bi][:3, :3]
+            R_sp_new = mx.q_to_m3(q_lean_w) @ W_all[fi][spine_bi][:3, :3]
             q_sp = mx.norm(mx.m3_to_q(R_hip_new.T @ R_sp_new))
             if np.dot(q_sp, spine_qs[fi]) < 0.0:
                 q_sp = -q_sp
             spine_qs[fi] = q_sp
 
+    if wrap:
+        hip_qs[-1] = hip_qs[0]
+        if spine_qs is not None:
+            spine_qs[-1] = spine_qs[0]
     clip.tracks.setdefault(hip_bi, {})["r"] = hip_qs
     if spine_qs is not None:
         clip.tracks.setdefault(spine_bi, {})["r"] = spine_qs
@@ -218,7 +299,7 @@ def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60
             if (ft_bi in clip.tracks and "r" in clip.tracks[ft_bi])
             else np.tile(np.asarray(sk.rest_q[ft_bi], dtype=np.float64), (T, 1))
         )
-        f_vel_y = np.gradient(f_targets[:, 1], ts)
+        f_vel_y = _gradient(f_targets[:, 1], ts, wrap)
         for fi in range(T):
             w_g = float(w_gnd[fi])
             if w_g > 0.05:
@@ -251,7 +332,7 @@ def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60
                         foot_ik_frames += 1
 
             # Subtle ball-of-foot plantarflexion on toe-off (pushing off the ground)
-            push_off = float(np.clip(f_vel_y[fi] / 0.85, 0.0, 1.0)) * (1.0 - w_g) * float(np.clip(1.0 - (f_targets[fi, 1] - floor_y) / 0.25, 0.0, 1.0))
+            push_off = float(np.clip(f_vel_y[fi] / 0.85, 0.0, 1.0)) * (1.0 - w_g) * float(np.clip(1.0 - (f_targets[fi, 1] - floor_y) / 0.25, 0.0, 1.0)) * float(env[fi])
             if push_off > 0.08:
                 q_toe = mx.q_axis_angle(np.array([0.0, 0.0, 1.0]), np.radians(10.0 * push_off * s_amt))
                 q_t = mx.norm(mx.q_mul(ft_qs[fi], q_toe))
@@ -259,16 +340,19 @@ def refine_hip_and_footwork(clip, sk, weapon=None, weapon_kg=None, strength=0.60
                     q_t = -q_t
                 ft_qs[fi] = q_t
 
+        if wrap:
+            th_qs[-1], kn_qs[-1], ft_qs[-1] = th_qs[0], kn_qs[0], ft_qs[0]
         clip.tracks[th_bi]["r"] = th_qs
         clip.tracks[kn_bi]["r"] = kn_qs
         clip.tracks.setdefault(ft_bi, {})["r"] = ft_qs
 
     # 5. Weapon-aware ZMP weight-shift counterbalance AFTER hip lean/roll/dip so final CoM stays over support
     bal_rep = balance.refine_clip_balance(
-        clip, sk, strength=0.55 * s_amt, weapon=weapon, weapon_kg=weapon_kg
+        clip, sk, strength=0.55 * s_amt, weapon=weapon, weapon_kg=weapon_kg, ends="wrap" if wrap else "fade"
     )
 
     return {
+        "loop": wrap,
         "balance": bal_rep,
         "max_hip_lag_deg": round(max_lag_deg, 2),
         "max_centripetal_lean_deg": round(max_lean_deg, 2),

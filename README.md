@@ -187,7 +187,8 @@ the times each foot is planted, and the plane each strike swings in. Units are p
 fits any person. A beat that leaves a field out keeps the previous beat's. Two starter sheets ship in
 `motionlab/data/specs/`: `overhead_slam` (one-handed carry, two-handed overhead windup, lunge into a downward slam, up to
 a middle guard) and `katana_combo_3hit` (low guard, draw slash, overhead diagonal chop, a full 360-degree spin into a
-sweep, recovery).
+sweep, recovery). `overhead_slam_natural` and `katana_combo_3hit_natural` are the same moves with reworked poses (more
+hip and chest counter-turn, the head on the target, longer arms).
 
 ```bash
 python -m motionlab synthesize <body.glb | body.mesh> --spec motionlab/data/specs/katana_combo_3hit.move.json -o out/katana.glb --gif out/katana.gif

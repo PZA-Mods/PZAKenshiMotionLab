@@ -342,10 +342,12 @@ def cmd_interact(a):
 
 def _parse_lead_edge_arg(val):
     if not val:
-        return False
+        return None                      # not given: a two-handed bladed sheet may turn it on
     s = str(val).strip().lower()
     if s in ('true', 'yes', 'on'):
         return True
+    if s in ('false', 'no', 'off'):
+        return False                     # given as off: stays off whatever the sheet says
     if ':' in s:
         deg_s, since_s = s.split(':', 1)
         return (float(deg_s), float(since_s))
@@ -367,7 +369,7 @@ def cmd_auto(a):
         weapon=a.weapon, blend_idle=a.blend_idle, idle_pose=a.idle_pose, loop=a.loop, grip=a.grip,
         lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle,
         own_weapon=own_w, pace=pace_cfg, lead_edge=le, likeness=a.likeness, hinges=not a.no_hinges,
-        apply_balance=a.balance, hip_footwork=not a.no_hip_footwork, trim=a.trim, cloud_mode=a.cloud,
+        apply_balance=a.balance, hip_footwork=bool(a.hip_footwork) and not a.no_hip_footwork, trim=a.trim, cloud_mode=a.cloud,
     )
     if a.races:
         auto.run_auto_batch(a.input, a.out, races=a.races, **kw)
@@ -610,13 +612,13 @@ def main(argv=None):
     au.add_argument('--pace', choices=('katana', 'sabre', 'hacker', 'blunt', 'heavy', 'polearm'),
                     help='retime attack onto Kenshi game clock with weapon weight & hit-stop feel')
     au.add_argument('--lead-edge', dest='lead_edge',
-                    help='roll handle so cutting edge leads ("yes", max degrees e.g. "75", or "DEG:SINCE_S" e.g. "90:0.35")')
+                    help='roll handle so cutting edge leads ("yes", max degrees e.g. "75", or "DEG:SINCE_S" e.g. "90:0.35"); "no" keeps it off on a two-handed sheet too')
     au.add_argument('--balance', action='store_true',
                     help='apply Cascadeur-style grounded ZMP balance & weight-shift refinement')
-    au.add_argument('--hip-footwork', action='store_true', dest='hip_footwork', default=True,
-                    help='enable Active Ragdoll / PZAMeitouMotion hip-pivot lag, centripetal lean, pelvic roll, landing dip & ZMP footwork (default: on)')
+    au.add_argument('--hip-footwork', action='store_true', dest='hip_footwork', default=False,
+                    help='add Active Ragdoll / PZAMeitouMotion hip-pivot lag, centripetal lean, pelvic roll, landing dip & ZMP footwork (default: off)')
     au.add_argument('--no-hip-footwork', action='store_true', dest='no_hip_footwork',
-                    help='disable Active Ragdoll hip-pivot & footwork physics refinement')
+                    help='leave the hip-pivot & footwork pass out (the default; kept so older command lines still run)')
     au.add_argument('--trim', metavar='START:END',
                     help='slice clip to START:END seconds before refinement')
     au.add_argument('--races',
