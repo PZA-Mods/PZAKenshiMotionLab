@@ -102,62 +102,101 @@ def fit_polyline(points, k):
 
 # ------------------------------------------------------------------ analyse
 
+FOOT_H = 0.10           # a limb end this low (share of the body's height) stands on the ground: a foot
+SPLAY_LEN = 0.80        # legs longer than this share of the height reach out sideways (insects, crabs), not down (mammals)
+BODY_LEN = 1.50         # on a long thin body, a low "limb" longer than this is the body itself, not a leg
+CLAW_LEN = 0.60         # an arm at least this long that is not a foot: a crab's claw (antennae, ears and horns are shorter)
+
+
+def limb_census(P, tris):
+    """What the coarse voxel body shows of the limbs, for the body-plan guess. None when there is no thick body part.
+
+    Returns {'feet': lengths of the limbs that end on the ground, 'arms': (height, length) of every other limb end,
+    'low': how many limb ends are in the lowest 30 % at all, 'wide_high': how many are high and far out to a side},
+    lengths and heights as shares of the body's height."""
+    lo, hi = P.min(0), P.max(0)
+    size = float(np.linalg.norm(hi - lo))
+    if tris is None or len(tris) == 0 or size <= 1e-6:
+        return None
+    vs = size / 84.0
+    G = voxel.Grid(P, tris, vs)
+    r = max(2, int(round(0.03 * size / vs)))
+    body = voxel.sphere_dilate(voxel.sphere_erode(G.solid, r), r) & G.solid
+    keep = voxel.components(body)
+    if not keep:
+        return None
+    bmask = np.zeros_like(body)
+    k = keep[0]; bmask[k[:, 0], k[:, 1], k[:, 2]] = True
+    near_b = voxel.dilate(bmask, 1)
+    att = voxel.dilate(near_b, 1)
+    H = max(float(hi[1] - lo[1]), 1e-6)
+    min_len = 0.12 * H / vs
+    mid = 0.5 * (lo + hi)
+    out = {'feet': [], 'arms': [], 'low': 0, 'wide_high': 0}
+    for comp in voxel.components(G.solid & ~near_b):
+        if len(comp) < 18:
+            continue
+        cs = set(map(tuple, comp))
+        seeds = [v for v in cs if att[v]]
+        if not seeds:
+            continue
+        dist = voxel.bfs_levels(comp, seeds)
+        for tip in _limb_tips(cs, dist, min_len, 0.18 * H / vs):
+            tc = G.centre(tip)
+            h = float(tc[1] - lo[1]) / H
+            length = float(dist[tip]) * vs / H
+            if h < 0.30: out['low'] += 1
+            if h < FOOT_H: out['feet'].append(length)
+            else: out['arms'].append((h, length))
+            # far out to a side, whichever horizontal axis the body lies along (the mesh is not turned yet)
+            if h > 0.38 and max(abs(tc[0] - mid[0]), abs(tc[2] - mid[2])) > 0.22 * size: out['wide_high'] += 1
+    return out
+
+
 def _guess_plan(P, tris=None):
-    """Smart body-plan classifier for `--plan auto` using bounding proportions + coarse voxel limb topology."""
+    """Body-plan classifier for `--plan auto`: the limbs are counted first (coarse voxel body), the proportions of the
+    bounding box only decide between plans the limbs leave open.
+
+      no limb on the ground, long body          serpent
+      7 or more feet                            arachnid
+      taller than long, at most 3 feet          biped
+      2 feet and 2 wide high limbs (wings)      bird
+      flat body, splayed legs, 2 long claws     crab
+      4 feet under the body                     quadruped (also 5 with few limbs above: a tail or a strap on the ground)
+      anything else                             insect (any number of legs, wings, antennae)
+    """
     lo, hi = P.min(0), P.max(0)
     dx, dy, dz = hi - lo
     horiz = max(dx, dz, 1e-6)
     minor_h = min(dx, dz)
-    if dy > 1.05 * horiz:
-        return 'biped'
-    # Very slender elongated body (length > 3.4x both width and height, no lateral wingspan/legspan) -> serpent
-    if horiz > 3.4 * max(minor_h, dy):
+    tall = dy > 1.05 * horiz
+    slender = horiz > 3.4 * max(minor_h, dy)
+    c = limb_census(P, tris)
+    if c is None:                       # nothing to count (no faces, or no thick body part): the proportions alone
+        return 'biped' if tall else ('serpent' if slender else 'insect')
+    feet = c['feet']
+    n_feet = len(feet)
+    splay = float(np.median(feet)) if feet else 0.0
+    claws = sum(1 for h, length in c['arms'] if length >= CLAW_LEN)
+    high = sum(1 for h, length in c['arms'] if h >= 0.60)
+    flat = dy < 0.55 * horiz
+    # a long body is a serpent only without legs. A "limb" longer than BODY_LEN heights that lies on the ground is
+    # a stretch of the body itself (neck, tail); one shorter low end may be the tip of its tail.
+    legs = [f for f in feet if f < BODY_LEN]
+    if (slender and len(legs) <= 1) or (c['low'] == 0 and horiz > 2.2 * max(minor_h, dy)):
         return 'serpent'
-    if tris is not None and len(tris) > 0:
-        size = float(np.linalg.norm(hi - lo))
-        if size > 1e-6:
-            vs = size / 84.0
-            G = voxel.Grid(P, tris, vs)
-            r = max(2, int(round(0.03 * size / vs)))
-            body = voxel.sphere_dilate(voxel.sphere_erode(G.solid, r), r) & G.solid
-            keep = voxel.components(body)
-            if keep:
-                bmask = np.zeros_like(body)
-                k = keep[0]; bmask[k[:, 0], k[:, 1], k[:, 2]] = True
-                near_b = voxel.dilate(bmask, 1)
-                att = voxel.dilate(near_b, 1)
-                comps = voxel.components(G.solid & ~near_b)
-                n_low, n_wide_high, n_mid_claws = 0, 0, 0
-                H = max(float(dy), 1e-6)
-                min_len = 0.12 * H / vs
-                lat_ax = 0 if dz >= dx else 2
-                mid_lat = 0.5 * (lo[lat_ax] + hi[lat_ax])
-                for comp in comps:
-                    if len(comp) < 18:
-                        continue
-                    cs = set(map(tuple, comp))
-                    seeds = [v for v in cs if att[v]]
-                    if not seeds:
-                        continue
-                    dist = voxel.bfs_levels(comp, seeds)
-                    for tip in _limb_tips(cs, dist, min_len, 0.18 * H / vs):
-                        tc = G.centre(tip)
-                        if tc[1] < lo[1] + 0.30 * H:
-                            n_low += 1
-                        elif tc[1] > lo[1] + 0.38 * H and abs(tc[lat_ax] - mid_lat) > 0.22 * size:
-                            n_wide_high += 1
-                        elif tc[1] >= lo[1] + 0.15 * H:
-                            n_mid_claws += 1
-                if n_low == 0 and horiz > 2.2 * max(minor_h, dy):
-                    return 'serpent'
-                if n_low >= 7:
-                    return 'arachnid'
-                if n_low == 2 and n_wide_high >= 2:
-                    return 'bird'
-                if n_low >= 4 and n_mid_claws >= 2 and minor_h > 0.65 * horiz:
-                    return 'crab'
-                if n_low == 4 and n_wide_high == 0:
-                    return 'quadruped'
+    if n_feet >= 7:
+        return 'arachnid'
+    if tall and n_feet <= 3:
+        return 'biped'
+    if n_feet == 2 and c['wide_high'] >= 2:
+        return 'bird'
+    if n_feet >= 4 and flat and claws >= 2 and splay >= SPLAY_LEN:
+        return 'crab'
+    if n_feet == 4 and splay < SPLAY_LEN:
+        return 'quadruped'
+    if n_feet == 5 and splay < SPLAY_LEN and high < 3:
+        return 'quadruped'
     return 'insect'
 
 
