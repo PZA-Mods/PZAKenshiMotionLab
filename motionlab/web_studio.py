@@ -122,11 +122,65 @@ def build_interactive_studio_html(title="PZA MotionLab 3D Studio", primary_glb_b
         .replace("{{LEGACY_SECTIONS}}", legacy_sections_html or "")
 
 
+MAX_POST_BYTES = 64 * 1024 * 1024      # the largest request body the studio reads (a .glb in base64 fits many times)
+MAX_DRAIN_BYTES = 1024 * 1024          # a refused body up to this size is read and dropped, so the refusal arrives
+_LOOPBACK = ("127.0.0.1", "localhost", "[::1]", "::1")
+
+
+def _host_names(bind_host):
+    names = set(_LOOPBACK)
+    if bind_host and bind_host not in ("", "0.0.0.0", "::"):
+        names.add(str(bind_host).lower())
+    return names
+
+
+def request_allowed(method, headers, port, bind_host="127.0.0.1"):
+    """May this request use the studio? Returns (True, 200, "") or (False, http status, reason).
+
+    The studio listens on this PC only, but a web page open in the same browser can still send it requests. So:
+      - Host must name this server (127.0.0.1, localhost or [::1], with our port): a page that points its own name at
+        127.0.0.1 (DNS rebinding) is turned away;
+      - Origin, when the browser sends one, must be this server: another site's page cannot start a job;
+      - Sec-Fetch-Site: cross-site is turned away (a link or an image on another site calling /api/...);
+      - a POST needs a Content-Length of at most MAX_POST_BYTES.
+    A request with no Origin (the command line, a script) is taken as local."""
+    names = _host_names(bind_host)
+    get = lambda k: (headers.get(k) or "").strip()
+    host = get("Host").lower()
+    h_name, _, h_port = host.rpartition(":") if (":" in host and not host.endswith("]")) else (host, "", "")
+    if not host or h_name not in names or (h_port and h_port != str(port)) or (not h_port and int(port) != 80):
+        return False, 403, "host_not_allowed"
+    origin = get("Origin").lower()
+    if origin:
+        ok_origins = {"http://%s:%s" % (n if n != "::1" else "[::1]", port) for n in names}
+        if origin not in ok_origins:
+            return False, 403, "origin_not_allowed"
+    if get("Sec-Fetch-Site").lower() == "cross-site":
+        return False, 403, "cross_site_not_allowed"
+    if method == "POST":
+        try:
+            ln = int(get("Content-Length"))
+        except ValueError:
+            return False, 411, "content_length_required"
+        if ln < 0:
+            return False, 400, "bad_content_length"
+        if ln > MAX_POST_BYTES:
+            return False, 413, "body_too_large"
+    return True, 200, ""
+
+
 def serve_studio(port=8765, glb_path=None, compare_glb_path=None, scenes=None, host="127.0.0.1"):
     """Run a local HTTP server hosting the interactive WebGL2 3D Studio + multi-scene creature/combat switcher.
 
     `scenes`: optional list of `(label, primary_glb_path, optional_compare_glb_path)` tuples.
     """
+    with build_studio_server(port, glb_path, compare_glb_path, scenes, host) as httpd:
+        print(f"[MotionLab Studio] Live 3D WebGL2 Workbench serving at http://{host}:{httpd.server_address[1]}")
+        httpd.serve_forever()
+
+
+def build_studio_server(port=8765, glb_path=None, compare_glb_path=None, scenes=None, host="127.0.0.1"):
+    """The studio's HTTP server, bound but not yet serving (serve_studio runs it; port 0 takes any free port)."""
     from . import auto as auto_mod, modpack
 
     catalog = []
@@ -158,6 +212,8 @@ def serve_studio(port=8765, glb_path=None, compare_glb_path=None, scenes=None, h
     scene_meta = [{"id": c["id"], "label": c["label"]} for c in catalog]
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        timeout = 30                    # a connection that stops sending does not hold the studio up
+
         def log_message(self, fmt, *args):
             pass
 
@@ -169,7 +225,24 @@ def serve_studio(port=8765, glb_path=None, compare_glb_path=None, scenes=None, h
             self.end_headers()
             self.wfile.write(raw)
 
+        def _allowed(self, method):
+            ok, code, why = request_allowed(method, self.headers, self.server.server_address[1], host)
+            if not ok:
+                self.close_connection = True
+                # A small refused body is read and thrown away: closing with bytes unread makes Windows reset the
+                # connection, and the caller may lose the answer. A large one is never read.
+                try:
+                    ln = int(self.headers.get("Content-Length") or 0)
+                    if 0 < ln <= MAX_DRAIN_BYTES:
+                        self.rfile.read(ln)
+                except (ValueError, OSError):
+                    pass
+                self._send_json(code, {"ok": False, "error": why})
+            return ok
+
         def do_GET(self):
+            if not self._allowed("GET"):
+                return
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path in ("/", "/index.html", "/studio.html"):
                 html_str = build_interactive_studio_html(
@@ -211,9 +284,17 @@ def serve_studio(port=8765, glb_path=None, compare_glb_path=None, scenes=None, h
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self):
+            if not self._allowed("POST"):
+                return
             parsed = urllib.parse.urlparse(self.path)
-            ln = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(ln).decode("utf-8")) if ln > 0 else {}
+            ln = int(self.headers.get("Content-Length"))
+            try:
+                body = json.loads(self.rfile.read(ln).decode("utf-8")) if ln > 0 else {}
+                if not isinstance(body, dict):
+                    raise ValueError("the body must be a JSON object")
+            except (ValueError, UnicodeDecodeError) as e:
+                self._send_json(400, {"ok": False, "error": "bad_json: " + str(e)})
+                return
             try:
                 if parsed.path == "/api/telemetry":
                     glb_raw = base64.b64decode(body["glb_b64"])
@@ -261,9 +342,7 @@ def serve_studio(port=8765, glb_path=None, compare_glb_path=None, scenes=None, h
                 return
             self._send_json(404, {"error": "unknown_endpoint"})
 
-    with socketserver.TCPServer((host, int(port)), Handler) as httpd:
-        print(f"[MotionLab Studio] Live 3D WebGL2 Workbench serving at http://{host}:{port}")
-        httpd.serve_forever()
+    return socketserver.TCPServer((host, int(port)), Handler)
 
 
 STUDIO_WEBGL_TEMPLATE = r"""<!doctype html>
