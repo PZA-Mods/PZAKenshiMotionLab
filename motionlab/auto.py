@@ -437,7 +437,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
              blend_idle=0.0, idle_pose="idle_stand_relax", loop=False, grip=None,
              lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None, lead_edge=None,
              likeness="report", hinges=True, apply_balance=False, balance_strength=0.65,
-             hip_footwork=False, hip_footwork_strength=0.60,
+             hip_footwork=None, hip_footwork_strength=0.60,
              trim=None, cloud_mode=False, mesh_bytes=None, skel_bytes=None):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline.
 
@@ -446,8 +446,9 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     hinges: put knees and elbows back on their one axis as the last step (hinge.py); hands, feet and weapon stay.
     lead_edge: None (default) lets a two-handed bladed sheet turn it on; False keeps it off whatever the sheet says;
     True, a number of degrees or (degrees, seconds) turns it on as described at the step itself.
-    hip_footwork: off by default, so a clip that is only brought over (a re-export, a get-up, a knockdown) comes out
-    as it went in; True adds the hip-pivot / lean / footwork pass (locomotion_physics.py).
+    hip_footwork: the hip-pivot / lean / footwork pass (locomotion_physics.py). None (default) = on for a move sheet
+    (.move.json: a move written here), off for anything brought over (a captured clip, a re-export, a get-up), which
+    comes out as it went in. True / False turn it on / off whatever the input is.
     report["anatomy"] is always the grade of the clip as it is written; "violations_after_repair" keeps what the
     repair step alone had reached.
     cloud_mode: skips full-frame CPU GIF encoding and renders a fast 6-frame `contact_sheet.png` + WebGL `.glb`."""
@@ -611,6 +612,8 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     # Stage 7.55: Cascadeur-style Grounded ZMP Balance + Active Ragdoll Hip-Pivot / Footwork Physics
     from . import balance as bal_mod
     w_kind_hint = (pace.get("kind") if isinstance(pace, dict) else None) or weapon
+    if hip_footwork is None:
+        hip_footwork = synth_spec is not None
     if hip_footwork and not lock_stance_legs:
         from . import locomotion_physics as lp_mod
         lp_rep = lp_mod.refine_hip_and_footwork(

@@ -286,8 +286,8 @@ def test_rolls_never_flip_a_leg():
     print("PASS the balance pass refuses leg flips and knows an upright torso")
 
 
-def test_auto_leaves_the_hip_pass_off_and_reports_the_written_clip():
-    """Review E, G, H. E: the hip pass is off unless asked for. G: report["anatomy"] is the grade of the clip as
+def test_auto_hip_pass_default_and_report_of_the_written_clip():
+    """Review E, G, H. E: the hip pass is on for a move sheet, off for a clip that is brought over. G: report["anatomy"] is the grade of the clip as
     written. H: lead_edge=False stays off on a two-handed sheet; left alone (None) the sheet turns it on."""
     bip = synthetic.make_biped(props=True); sk = bip.skeleton
     drv = motion.Driver(motion.Rig(sk, existing.rigmap_from_skeleton(bip)))
@@ -296,10 +296,10 @@ def test_auto_leaves_the_hip_pass_off_and_reports_the_written_clip():
         gltf.write_glb(body_glb, bip)
         spec = os.path.join(ROOT, "motionlab", "data", "specs", "overhead_slam.move.json")
         rep = auto.run_auto(spec, os.path.join(td, "out"), mesh=body_glb, make_gif=False, likeness="off")
-        assert "hip_footwork" not in rep, f"the hip pass must be off by default: {rep.get('hip_footwork')}"
-        rep_on = auto.run_auto(spec, os.path.join(td, "out_on"), mesh=body_glb, make_gif=False, likeness="off", hip_footwork=True)
-        assert "hip_footwork" in rep_on and "skipped" not in rep_on["hip_footwork"], f"hip_footwork=True should run the pass: {rep_on.get('hip_footwork')}"
-        print("PASS auto.run_auto leaves the hip pass off by default and runs it on hip_footwork=True")
+        assert "hip_footwork" in rep and "skipped" not in rep["hip_footwork"], f"a move sheet should get the hip pass by default: {rep.get('hip_footwork')}"
+        rep_no = auto.run_auto(spec, os.path.join(td, "out_off"), mesh=body_glb, make_gif=False, likeness="off", hip_footwork=False)
+        assert "hip_footwork" not in rep_no, "hip_footwork=False must keep the pass off on a move sheet too"
+        print("PASS a move sheet gets the hip pass by default, hip_footwork=False keeps it off")
 
         # G: grade what is written ourselves and compare with the report
         written = []
@@ -324,6 +324,7 @@ def test_auto_leaves_the_hip_pass_off_and_reports_the_written_clip():
         assert an["violations_after"] == grade["total_violations"], f"report says {an['violations_after']} anatomy faults, the written clip has {grade['total_violations']}"
         assert an["passed"] == grade["passed"] and rep_roll["passed"] == grade["passed"], f"report passed={an['passed']}, the written clip passed={grade['passed']}"
         assert "violations_after_repair" in an
+        assert "hip_footwork" not in rep_roll, "a clip that is brought over must not get the hip pass unless asked"
         print(f"PASS the report grades the clip as written ({grade['total_violations']} faults, passed={grade['passed']})")
 
         # H
@@ -366,7 +367,7 @@ if __name__ == "__main__":
     test_chest_keeps_its_line_while_the_hips_lag()
     test_loops_stay_closed_and_one_shots_keep_their_ends()
     test_rolls_never_flip_a_leg()
-    test_auto_leaves_the_hip_pass_off_and_reports_the_written_clip()
+    test_auto_hip_pass_default_and_report_of_the_written_clip()
     test_weapon_mass_names()
     test_shipped_sheets_keep_their_poses()
     print("\nall passed")
