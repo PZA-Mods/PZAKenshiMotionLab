@@ -50,6 +50,40 @@ for name in ('getup_front', 'roll_forward', 'knockdown_back'):
     ok(err[5] < 0.06, '%s: head follows (worst %.3f m)' % (name, err[5]))
     mc = check.move_check(drv, rd)
     ok(mc['lowest_joint'] > -0.03, '%s: retargeted, lowest joint %.3f of standing height' % (name, mc['lowest_joint']))
+# Unreal-mannequin names: one file holding several clips (an animation library), each picked by name
+TO_UE = {'Bip01 Pelvis': 'pelvis', 'Bip01 Spine': 'spine_01', 'Bip01 Spine1': 'spine_02', 'Bip01 Spine2': 'spine_03',
+         'Bip01 Neck': 'neck_01', 'Bip01 Head': 'Head'}
+for s in ('L', 'R'):
+    t = s.lower()
+    TO_UE.update({'Bip01 %s Thigh' % s: 'thigh_' + t, 'Bip01 %s Calf' % s: 'calf_' + t, 'Bip01 %s Foot' % s: 'foot_' + t,
+                  'Bip01 %s Toe0' % s: 'ball_' + t, 'Bip01 %s Clavicle' % s: 'clavicle_' + t,
+                  'Bip01 %s UpperArm' % s: 'upperarm_' + t, 'Bip01 %s Forearm' % s: 'lowerarm_' + t, 'Bip01 %s Hand' % s: 'hand_' + t})
+ue = copy.deepcopy(m); ue.skeleton = copy.deepcopy(m.skeleton)
+ue.skeleton.names = [TO_UE.get(n, n.replace(' ', '_')) for n in m.skeleton.names]
+lib = os.path.join(d, 'library.glb')
+gltf.write_glb(lib, ue, [bake.bake(drv, src[n], fps=30) for n in ('idle', 'roll_forward')])
+for name in ('idle', 'roll_forward'):
+    cur = curves.extract(lib, fps=30, clip=name)
+    ok(abs(cur['length'] - src[name].length) < 0.05, 'UE names: clip %s picked from a library file (%.2f s, made %.2f s)' % (name, cur['length'], src[name].length))
+rd = curves.curve_clip(drv, curves.extract(lib, fps=30, clip='roll_forward'), 'ref_roll_ue')
+a, b = pts(src['roll_forward']), pts(rd); n = min(len(a), len(b))
+err = np.linalg.norm(a[:n] - b[:n], axis=2).max(axis=0)
+ok(err[0] < 0.04 and max(err[1:3]) < 0.04, 'UE names: roll_forward round trip (pelvis %.3f m, feet %.3f m)' % (err[0], max(err[1:3])))
+try:
+    curves.extract(lib, fps=30, clip='no_such_clip'); ok(False, 'an unknown clip name is refused')
+except Exception as e:
+    ok('no clip' in str(e), 'an unknown clip name is refused (%s...)' % str(e)[:40])
+# upright: a clip already standing keeps its pose (the turn is about the pelvis's mean up, here ~vertical)
+up = curves.extract(lib, fps=30, clip='idle', upright=True); plain = curves.extract(lib, fps=30, clip='idle')
+dz = max(float(np.abs(up[s + '_foot'] - plain[s + '_foot']).max()) for s in 'lr')
+ok(dz < 0.08, 'upright leaves a standing clip nearly as it was (feet move %.3f of standing height)' % dz)
+# upright turns a body lying forward back to standing: pelvis up axis vertical on average
+lying = copy.deepcopy(plain)
+lean = curves.mx.q_axis_angle(np.array([1.0, 0.0, 0.0]), np.radians(80.0))
+for k in ('q_pel', 'q_chest', 'q_head'): lying[k] = np.array([curves.mx.q_mul(lean, q) for q in lying[k]])
+curves._upright(lying)
+upv = np.array([curves.mx.q_to_m3(q)[:, 1] for q in lying['q_pel']]).mean(0)
+ok(upv[1] / np.linalg.norm(upv) > 0.99, 'upright turns a lying pelvis back to vertical (up . Y = %.3f)' % (upv[1] / np.linalg.norm(upv)))
 # a reference that lacks bones is refused with a clear message
 bad = copy.deepcopy(m); bad.skeleton = copy.deepcopy(m.skeleton); bad.skeleton.names = ['x%d' % i for i in range(len(m.skeleton))]
 p = os.path.join(d, 'bad.glb'); gltf.write_glb(p, bad, [bake.bake(drv, src['idle'], fps=30)])

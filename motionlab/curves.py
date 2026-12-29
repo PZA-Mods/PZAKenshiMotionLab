@@ -59,10 +59,12 @@ def _ortho_rot(M):
     return Q
 
 
-def extract(path, fps=30):
+def extract(path, fps=30, clip=None, upright=False):
     """Body curves of a reference clip, sampled at fps. Facing is turned to +Z, distances are relative to its
-    standing pelvis height (H) or arm length."""
-    sk, clip, length = load_reference(path)
+    standing pelvis height (H) or arm length. clip: the clip's name in a file holding many. upright: the whole pose is
+    turned so the pelvis stands upright on average (a prone swim or glide becomes the same limb motion standing; for a
+    game that leans the body itself, as a flight's pitch does), with the pelvis at standing height."""
+    sk, clip, length = load_reference(path, clip)
     if not (np.isfinite(length) and 0 < length <= 600): raise ValueError('reference clip length %r s is not usable' % length)
     R = roles(sk)
     need = ('hips', 'spine', 'chest', 'neck', 'head', 'l_thigh', 'l_knee', 'l_foot', 'l_toe', 'r_thigh', 'r_knee',
@@ -180,6 +182,7 @@ def extract(path, fps=30):
             first = next((x for x in vv if x is not None), np.array([0.0, 0.0, 1.0]))
             v = [x if x is not None else first for x in vv]
         out[k] = np.array(v, float)
+    if upright: _upright(out)
     for k, v in out.items():
         if isinstance(v, np.ndarray) and not np.isfinite(v).all(): raise ValueError('reference has broken numbers in %s' % k)
     if not (np.isfinite(H) and H > 1e-3): raise ValueError('reference standing height %r is not usable' % H)
@@ -189,6 +192,32 @@ def extract(path, fps=30):
         for i in range(1, len(q)):
             if np.dot(q[i], q[i - 1]) < 0: q[i] = -q[i]
     return out
+
+
+def _upright(out):
+    """Turn a clip's whole pose about the pelvis so the pelvis's mean up axis is vertical (in place). Positions are turned
+    about the pelvis, directions and turns by the same rotation; the pelvis is set to standing height, keeping its bob."""
+    ups = np.array([mx.q_to_m3(q)[:, 1] for q in out['q_pel']])
+    u = mx.norm(ups.mean(0))
+    ax = np.cross(u, UP); s = np.linalg.norm(ax); c = float(np.dot(u, UP))
+    if s < 1e-6: return
+    Rc = mx.q_axis_angle(ax / s, float(np.arctan2(s, c))); M = mx.q_to_m3(Rc)
+    pel = out['pelvis'].copy()
+    for k in ('q_pel', 'q_chest', 'q_head', 'l_q_foot', 'r_q_foot',
+              'l_q_clav', 'l_q_upper', 'l_q_fore', 'l_q_hand',
+              'r_q_clav', 'r_q_upper', 'r_q_fore', 'r_q_hand', 'r_q_prop_w'):
+        if k in out:
+            out[k] = np.array([mx.norm(mx.q_mul(Rc, q)) for q in out[k]])
+    if 'r_prop_off' in out:
+        out['r_prop_off'] = np.array([M @ v for v in out['r_prop_off']])
+    for s_ in 'lr':
+        out[s_ + '_foot'] = np.array([pel[i] + M @ (out[s_ + '_foot'][i] - pel[i]) for i in range(len(pel))])
+        for k in ('_hand', '_knee', '_elbow'):
+            out[s_ + k] = np.array([M @ v for v in out[s_ + k]])
+    # the pelvis at standing height (1.0 H), keeping its bob; the feet move with it
+    dy = 1.0 - float(pel[:, 1].mean())
+    out['pelvis'] = pel + np.array([0.0, dy, 0.0])
+    for s_ in 'lr': out[s_ + '_foot'] = out[s_ + '_foot'] + np.array([0.0, dy, 0.0])
 
 
 def _at(cur, key, t):

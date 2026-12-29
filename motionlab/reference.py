@@ -91,9 +91,10 @@ MIXAMO = {  # role -> bone name suffix after "mixamorig:"
 }
 
 
-def load_reference(path):
+def load_reference(path, clip_name=None):
     """(Skeleton, clip nodes, length in s) of a skeleton-only .glb. Parent nodes above the skin's joints (Mixamo's
-    'Armature', which converts centimetres / Z up) are folded into the root's world transform."""
+    'Armature', which converts centimetres / Z up) are folded into the root's world transform. clip_name picks one clip
+    from a file holding many (an animation library); None takes the first."""
     js, binc = read_glb_raw(path)
     W, par = node_worlds(js)
     nodes = js.get('nodes', [])
@@ -112,7 +113,11 @@ def load_reference(path):
         sk.root_world.append(W[par[j]] if (sk.parents[-1] < 0 and par[j] >= 0) else np.eye(4))
     clips = read_clips(path)
     if not clips: raise GlbError('no animation in the file')
-    clip = next(iter(clips.values()))
+    if clip_name is not None:
+        if clip_name not in clips: raise GlbError('no clip %r in the file (it has %d)' % (clip_name, len(clips)))
+        clip = clips[clip_name]
+    else:
+        clip = next(iter(clips.values()))
     length = max(float(ch['times'][-1]) for ch in clip.values())
     return sk, clip, length
 

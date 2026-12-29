@@ -166,9 +166,16 @@ def rig_file(model_path, out_dir, log=print, **kw):
         defs = [d for d in defs if d.name in want]
     for ref in (a.references or []):                       # retarget reference clips (local files you may use)
         from . import curves
-        nm = 'ref_' + os.path.splitext(os.path.basename(ref))[0]
-        defs.append(curves.curve_clip(drv, curves.extract(ref, fps=a.fps), nm))
-        log('reference %s -> clip %s' % (os.path.basename(ref), nm))
+        if isinstance(ref, dict):                          # {'path', 'clip' (one of a library's), 'name', 'upright', 'edit'}
+            nm = ref.get('name') or 'ref_' + (ref.get('clip') or os.path.splitext(os.path.basename(ref['path']))[0])
+            cur = curves.extract(ref['path'], fps=a.fps, clip=ref.get('clip'), upright=bool(ref.get('upright')))
+            if callable(ref.get('edit')): ref['edit'](cur) # a caller's change to the curves (e.g. arms tucked for a dive)
+            src = '%s:%s' % (os.path.basename(ref['path']), ref.get('clip') or 'first')
+        else:
+            nm = 'ref_' + os.path.splitext(os.path.basename(ref))[0]
+            cur = curves.extract(ref, fps=a.fps); src = os.path.basename(ref)
+        defs.append(curves.curve_clip(drv, cur, nm))
+        log('reference %s -> clip %s' % (src, nm))
     clips = []; checks = {}
     for d in defs:
         clips.append(bake.bake(drv, d, fps=a.fps))
