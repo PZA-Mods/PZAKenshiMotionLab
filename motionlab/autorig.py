@@ -127,12 +127,17 @@ def limb_census(P, tris):
         return None
     bmask = np.zeros_like(body)
     k = keep[0]; bmask[k[:, 0], k[:, 1], k[:, 2]] = True
+    bspan = (k.max(0) - k.min(0) + 1) * vs
+    bh_max = max(float(bspan[0]), float(bspan[2]), 1e-6)
+    bh_min = min(float(bspan[0]), float(bspan[2]))
+    body_flat = float(bspan[1]) / bh_max
+    body_slim = bh_min / bh_max
     near_b = voxel.dilate(bmask, 1)
     att = voxel.dilate(near_b, 1)
     H = max(float(hi[1] - lo[1]), 1e-6)
     min_len = 0.12 * H / vs
     mid = 0.5 * (lo + hi)
-    out = {'feet': [], 'arms': [], 'low': 0, 'wide_high': 0}
+    out = {'feet': [], 'arms': [], 'low': 0, 'wide_high': 0, 'body_flat': body_flat, 'body_slim': body_slim}
     for comp in voxel.components(G.solid & ~near_b):
         if len(comp) < 18:
             continue
@@ -179,13 +184,13 @@ def _guess_plan(P, tris=None):
     splay = float(np.median(feet)) if feet else 0.0
     claws = sum(1 for h, length in c['arms'] if length >= CLAW_LEN)
     high = sum(1 for h, length in c['arms'] if h >= 0.60)
-    flat = dy < 0.55 * horiz
+    flat = dy < 0.55 * horiz and c.get('body_flat', 0.0) < 0.62
     # a long body is a serpent only without legs. A "limb" longer than BODY_LEN heights that lies on the ground is
     # a stretch of the body itself (neck, tail); one shorter low end may be the tip of its tail.
     legs = [f for f in feet if f < BODY_LEN]
     if (slender and len(legs) <= 1) or (c['low'] == 0 and horiz > 2.2 * max(minor_h, dy)):
         return 'serpent'
-    if n_feet >= 7:
+    if n_feet >= 7 or (n_feet >= 4 and c['low'] >= 6 and claws >= 2 and c.get('body_slim', 1.0) < 0.50):
         return 'arachnid'
     if tall and n_feet <= 3:
         return 'biped'
@@ -193,7 +198,7 @@ def _guess_plan(P, tris=None):
         return 'bird'
     if n_feet >= 4 and flat and claws >= 2 and splay >= SPLAY_LEN:
         return 'crab'
-    if n_feet == 4 and splay < SPLAY_LEN:
+    if n_feet == 4 and splay < SPLAY_LEN and claws < 2:
         return 'quadruped'
     if n_feet == 5 and splay < SPLAY_LEN and high < 3:
         return 'quadruped'

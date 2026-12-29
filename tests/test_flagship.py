@@ -122,12 +122,13 @@ def test_new_creature_plans(tmp_dir):
     assert set(r_ar['clips']) == {'idle', 'walk', 'run', 'attack'}, f"unexpected spider clips: {r_ar['clips']}"
     print('PASS arachnid spider auto-rig (8 legs on body, clips=%s)' % r_ar['clips'])
 
-    # 1b. 8-Leg + 2-Pincer Scorpion (arachnid with pincer arms + overhead stinger -> claw_strike + sting)
+    # 1b. 8-Leg + 2-Pincer Scorpion (auto-detected as arachnid with pincer arms + overhead stinger -> claw_strike + sting)
     sc_glb = os.path.join(tmp_dir, 'scorpion.glb')
     gltf.write_glb(sc_glb, make_unrigged_scorpion())
-    r_sc = pipeline.rig_file(sc_glb, os.path.join(tmp_dir, 'sc'), plan='arachnid', log=lambda *a: None, png=False)
+    r_sc = pipeline.rig_file(sc_glb, os.path.join(tmp_dir, 'sc'), plan='auto', log=lambda *a: None, png=False)
+    assert r_sc['plan'] == 'arachnid', f"expected auto->arachnid on scorpion, got {r_sc['plan']}"
     assert 'claw_strike' in r_sc['clips'] and 'sting' in r_sc['clips'], f"expected claw_strike & sting on scorpion: {r_sc['clips']}"
-    print('PASS arachnid scorpion auto-rig (clips=%s)' % r_sc['clips'])
+    print('PASS arachnid scorpion auto-rig (auto->arachnid, clips=%s)' % r_sc['clips'])
 
     # 2. Serpent (auto-detected as serpent, multi-segment undulating spine!)
     sp_glb = os.path.join(tmp_dir, 'serpent.glb')

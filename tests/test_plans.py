@@ -108,7 +108,8 @@ else:
     print('SKIP the Combat Bee (file not on this PC; set MOTIONLAB_BEE_GLB)')
 kdir = os.path.join(os.environ.get('KENSHI_DIR') or r'C:\Program Files (x86)\Steam\steamapps\common\Kenshi', 'data', 'animal', 'meshes')
 GAME_ANIMALS = {'dog': 'quadruped', 'goat': 'quadruped', 'bull': 'quadruped', 'pack_beast': 'quadruped', 'elephant_turtle': 'quadruped',
-                'Mammal_beak': 'quadruped', 'land_bat': 'quadruped', 'frog_gorilla': 'quadruped', 'swamp_duck': 'quadruped', 'Crab': 'crab'}
+                'Mammal_beak': 'quadruped', 'land_bat': 'quadruped', 'frog_gorilla': 'quadruped', 'swamp_duck': 'quadruped',
+                'Crab': 'crab', 'robot_worker': 'insect'}
 if os.path.isdir(kdir):
     from motionlab.ogre import load as ogre_load
     for name, want in GAME_ANIMALS.items():
