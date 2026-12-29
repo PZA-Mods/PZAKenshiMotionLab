@@ -369,7 +369,9 @@ def cmd_auto(a):
         weapon=a.weapon, blend_idle=a.blend_idle, idle_pose=a.idle_pose, loop=a.loop, grip=a.grip,
         lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle,
         own_weapon=own_w, pace=pace_cfg, lead_edge=le, likeness=a.likeness, hinges=not a.no_hinges,
-        apply_balance=a.balance, hip_footwork=False if a.no_hip_footwork else a.hip_footwork, trim=a.trim, cloud_mode=a.cloud,
+        apply_balance=a.balance, hip_footwork=False if a.no_hip_footwork else a.hip_footwork,
+        director=a.director, director_window=a.director_window, blade_len=a.blade_len,
+        trim=a.trim, cloud_mode=a.cloud,
     )
     if a.races:
         auto.run_auto_batch(a.input, a.out, races=a.races, **kw)
@@ -619,6 +621,12 @@ def main(argv=None):
                     help='add Active Ragdoll / PZAMeitouMotion hip-pivot lag, centripetal lean, pelvic roll, landing dip & ZMP footwork (default: on for a .move.json sheet, off for any other input)')
     au.add_argument('--no-hip-footwork', action='store_true', dest='no_hip_footwork',
                     help='leave the hip-pivot & footwork pass out, also for a .move.json sheet')
+    au.add_argument('--director', choices=('off', 'clearance', 'thrust', 'slash'), default='off',
+                    help='post-capture Strike Director & blade self-stab clearance guard: clearance (blade-vs-body/cloth guard only), thrust (outboard chamber + snap + stab wrist alignment + clearance), slash (outboard chamber + snap + clearance)')
+    au.add_argument('--director-window', metavar='CHAMBER_S:THRUST_S', dest='director_window',
+                    help='optional chamber and peak-strike times in seconds (e.g. "2.2:2.9"); auto-detected if omitted')
+    au.add_argument('--blade-len', type=float, dest='blade_len',
+                    help='override weapon blade length in metres for self-clearance sampling (auto-inferred from --weapon)')
     au.add_argument('--trim', metavar='START:END',
                     help='slice clip to START:END seconds before refinement')
     au.add_argument('--races',

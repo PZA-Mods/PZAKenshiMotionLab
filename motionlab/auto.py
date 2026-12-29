@@ -438,6 +438,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
              lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None, lead_edge=None,
              likeness="report", hinges=True, apply_balance=False, balance_strength=0.65,
              hip_footwork=None, hip_footwork_strength=0.60,
+             director="off", director_window=None, blade_len=None,
              trim=None, cloud_mode=False, mesh_bytes=None, skel_bytes=None):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline.
 
@@ -647,6 +648,21 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
                 clip, m.skeleton, skel_path=skel_path, idle_name=idle_pose, blend_s=float(blend_idle)
             )
 
+    if director and str(director).strip().lower() != "off":
+        from . import strike_director as sd
+        c_s, t_s = None, None
+        if director_window:
+            if isinstance(director_window, (list, tuple)) and len(director_window) == 2:
+                c_s, t_s = float(director_window[0]), float(director_window[1])
+            elif isinstance(director_window, str) and ":" in director_window:
+                a_s, b_s = director_window.split(":", 1)
+                c_s = float(a_s) if a_s.strip() else None
+                t_s = float(b_s) if b_s.strip() else None
+        blen = float(blade_len) if blade_len else sd.default_blade_length(weapon)
+        report["strike_director"] = sd.apply_strike_director(
+            clip, m.skeleton, intent=str(director), chamber_s=c_s, thrust_s=t_s, blade_len=blen
+        )
+
     if lead_edge:      # a cut nobody recorded: the handle rolls in the fist so the edge goes first
         from . import weapon_arm
         # True: up to 75 degrees (a written move, whose grip is meant). A number: that many degrees at most; 180 for a move
@@ -795,6 +811,16 @@ def run_auto_batch(src_path, out_dir, races="all", **kwargs):
     else:
         race_list = list(races)
     os.makedirs(out_dir, exist_ok=True)
+    # Optimization: if input is a video, ingest once into out_dir and reuse the ref GLB across all races
+    batch_src = src_path
+    if os.path.splitext(src_path)[1].lower() in (".mp4", ".mov", ".mkv", ".avi") and len(race_list) > 1:
+        stem = kwargs.get("name") or os.path.splitext(os.path.basename(src_path))[0]
+        batch_src, _ = _ingest_to_ref_glb(
+            src_path, out_dir, stem,
+            moving_cam=bool(kwargs.get("moving_cam", False)),
+            strict_conf=bool(kwargs.get("strict_conf", False)),
+            capture=kwargs.get("capture"),
+        )
     results = {}
     for idx, rc in enumerate(race_list):
         sub_dir = os.path.join(out_dir, rc)
@@ -803,7 +829,7 @@ def run_auto_batch(src_path, out_dir, races="all", **kwargs):
         if idx > 0 and "make_gif" not in kwargs:
             kw["make_gif"] = False
             kw["cloud_mode"] = True
-        results[rc] = run_auto(src_path, sub_dir, race=rc, **kw)
+        results[rc] = run_auto(batch_src, sub_dir, race=rc, **kw)
     summary = {
         "input": os.path.basename(src_path),
         "races": race_list,
