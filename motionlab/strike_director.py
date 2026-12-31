@@ -425,8 +425,10 @@ def apply_strike_director(clip, sk, intent="thrust", chamber_s=None, thrust_s=No
 
     _write_back_bones(clip, Q, (idx["r_sh"], idx["r_el"], idx["r_ha"], idx["prop"]))
 
-    # Always finish with the cloth-aware blade self-stab clearance guard
+    # Always finish with the cloth-aware blade self-stab clearance guard + shoulder twist cave-in guard
     clr_rep = blade_clearance_pass(clip, sk, blade_len=blade_len, cloth_margin=cloth_margin, smooth_iters=2)
+    from . import mesh_clearance as mc
+    tw_rep = mc.check_and_clamp_shoulder_twist(clip, sk, max_twist_deg=75.0, clamp=True)
 
     Q_fin, Tr_fin, Sc_fin = _extract_arrays(clip, sk)
     W_fin = _frame_world(sk, Q_fin[fi_peak], Tr_fin[fi_peak], Sc_fin[fi_peak])
@@ -442,4 +444,5 @@ def apply_strike_director(clip, sk, intent="thrust", chamber_s=None, thrust_s=No
         "blade_to_forearm_before_deg": round(blade_before_deg, 1),
         "blade_to_forearm_after_deg": round(blade_after_deg, 1),
         "clearance": clr_rep,
+        "shoulder_twist": tw_rep,
     }

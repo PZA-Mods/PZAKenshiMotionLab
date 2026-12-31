@@ -371,6 +371,7 @@ def cmd_auto(a):
         own_weapon=own_w, pace=pace_cfg, lead_edge=le, likeness=a.likeness, hinges=not a.no_hinges,
         apply_balance=a.balance, hip_footwork=False if a.no_hip_footwork else a.hip_footwork,
         director=a.director, director_window=a.director_window, blade_len=a.blade_len, skill=a.skill,
+        turntable=a.turntable, check_armor=a.check_armor,
         trim=a.trim, cloud_mode=a.cloud,
     )
     if a.races:
@@ -629,6 +630,10 @@ def main(argv=None):
                     help='override weapon blade length in metres for self-clearance sampling (auto-inferred from --weapon)')
     au.add_argument('--skill', type=int,
                     help='Kenshi skill-tier form & timing scaler 0..100 (e.g. 10=novice slower+wobble, 50=veteran baseline, 90=master crisp+fast)')
+    au.add_argument('--turntable', action='store_true',
+                    help='render a 6-angle peak-frame turntable sheet (<name>_turntable_6view.png) for 360-degree clipping/form QC')
+    au.add_argument('--check-armor', dest='check_armor',
+                    help='optional worn Kenshi armor .mesh/.glb to measure exact winding-number blade penetration depth (cm)')
     au.add_argument('--trim', metavar='START:END',
                     help='slice clip to START:END seconds before refinement')
     au.add_argument('--races',
@@ -716,13 +721,34 @@ def main(argv=None):
     sv.add_argument('--scene', action='append', metavar='LABEL=PATH[|COMPARE]',
                     help='repeatable scene preset for the in-browser switcher (e.g. "8-Leg Spider=spider.glb")')
 
+    swp = sub.add_parser('sweep', help='run a multi-variant Strike Director / Skill Tier sweep and render a side-by-side comparison sheet')
+    swp.add_argument('input', help='input .mp4/.mov, .hkx, .glb, or .move.json')
+    swp.add_argument('-o', '--out', required=True, help='output folder')
+    swp.add_argument('--variants', default='base,clearance,thrust,thrust:s10,thrust:s90',
+                     help='comma-separated variants (e.g. "base,clearance,thrust,thrust:s10,thrust:s90")')
+    swp.add_argument('--race', default='human_male', choices=('human_male', 'human_female', 'shek_male', 'shek_female', 'hive_worker', 'skeleton'))
+    swp.add_argument('--weapon', default='sabre')
+    swp.add_argument('--grip', choices=('relaxed', 'fist', 'cig', '1h', '2h'), default='1h')
+    swp.add_argument('--trim', metavar='START:END')
+    swp.add_argument('--director-window', metavar='CHAMBER_S:THRUST_S', dest='director_window')
+    swp.add_argument('--capture', choices=('gvhmr', 'gemx'))
+    swp.add_argument('--kenshi-dir', dest='kenshi_dir')
+
+    def cmd_sweep(args):
+        from . import sweep as sw_mod
+        sw_mod.run_sweep(
+            args.input, args.out, variants=args.variants, race=args.race,
+            weapon=args.weapon, grip=args.grip, trim=args.trim,
+            director_window=args.director_window, capture=args.capture, kenshi_dir=args.kenshi_dir,
+        )
+
     a = ap.parse_args(argv)
     {'rig': cmd_rig, 'export': cmd_export, 'decimate': cmd_decimate, 'sequence': cmd_sequence,
      'view': cmd_view, 'info': cmd_info, 'studio': cmd_studio, 'analyze': cmd_analyze,
      'synthesize': cmd_synthesize, 'refine': cmd_refine, 'retarget': cmd_retarget,
      'interact': cmd_interact, 'auto': cmd_auto, 'likeness': cmd_likeness, 'refit': cmd_refit,
      'hair': cmd_hair, 'choreograph': cmd_choreograph, 'package': cmd_package,
-     'engine-export': cmd_engine_export, 'serve': cmd_serve}[a.cmd](a)
+     'engine-export': cmd_engine_export, 'serve': cmd_serve, 'sweep': cmd_sweep}[a.cmd](a)
 
 
 if __name__ == '__main__':

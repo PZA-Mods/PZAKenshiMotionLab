@@ -439,6 +439,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
              likeness="report", hinges=True, apply_balance=False, balance_strength=0.65,
              hip_footwork=None, hip_footwork_strength=0.60,
              director="off", director_window=None, blade_len=None, skill=None,
+             turntable=False, check_armor=None,
              trim=None, cloud_mode=False, mesh_bytes=None, skel_bytes=None):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline.
 
@@ -697,6 +698,14 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
 
     # The grade that counts is the one of the clip as it is written: every later step (grounding, footwork, grip,
     # pace, hinges) has run by now. What the repair step alone had reached stays beside it.
+    from . import mesh_clearance as mc
+    report["shoulder_twist"] = mc.check_and_clamp_shoulder_twist(clip, m.skeleton, max_twist_deg=75.0, clamp=False)
+    if check_armor and os.path.exists(check_armor):
+        from . import strike_director as sd
+        am = ogre_load.load_mesh(check_armor, skeleton_path=skel_path) if check_armor.lower().endswith(".mesh") else gltf.load_glb(check_armor)
+        blen_chk = float(blade_len) if blade_len else sd.default_blade_length(weapon)
+        report["armor_clearance"] = mc.check_clip_mesh_clearance(clip, m.skeleton, am, blade_len=blen_chk)
+
     final_anat = ac.grade_clip(clip, m.skeleton, margin_deg=5.0)
     anat = dict(anat, after=final_anat, passed=final_anat["passed"])
     report["anatomy"]["violations_after_repair"] = report["anatomy"]["violations_after"]
@@ -755,8 +764,17 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
             except lk.LikenessError as e:
                 report["likeness"] = {"verdict": "not checked", "why": [str(e)]}
 
-    if make_gif or cloud_mode:
+    if make_gif or cloud_mode or turntable:
         cn = next(iter(gltf.read_clips(glb_out).values()))
+        if turntable:
+            try:
+                from . import sweep as sw_mod
+                tt_out = os.path.join(out_dir, f"{clip_name}_turntable_6view.png")
+                tt_p, tt_t = sw_mod.render_turntable_6view(preview_m, m.skeleton, cn, float(clip.times[-1]), tt_out, label=gif_label)
+                outputs["turntable_6view"] = tt_p
+                report["turntable_peak_s"] = tt_t
+            except ImportError:
+                pass
         if make_gif:
             gif_out = os.path.join(out_dir, f"{clip_name}_kenshi.gif")
             bake.gif_from_clip(preview_m, m.skeleton, cn, float(clip.times[-1]), gif_out, fps=fps, label=gif_label)
