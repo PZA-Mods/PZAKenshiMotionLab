@@ -370,7 +370,7 @@ def cmd_auto(a):
         lock_stance_legs=a.lock_stance_legs, two_hands=a.two_hands, handle=a.handle,
         own_weapon=own_w, pace=pace_cfg, lead_edge=le, likeness=a.likeness, hinges=not a.no_hinges,
         apply_balance=a.balance, hip_footwork=False if a.no_hip_footwork else a.hip_footwork,
-        director=a.director, director_window=a.director_window, blade_len=a.blade_len,
+        director=a.director, director_window=a.director_window, blade_len=a.blade_len, skill=a.skill,
         trim=a.trim, cloud_mode=a.cloud,
     )
     if a.races:
@@ -627,6 +627,8 @@ def main(argv=None):
                     help='optional chamber and peak-strike times in seconds (e.g. "2.2:2.9"); auto-detected if omitted')
     au.add_argument('--blade-len', type=float, dest='blade_len',
                     help='override weapon blade length in metres for self-clearance sampling (auto-inferred from --weapon)')
+    au.add_argument('--skill', type=int,
+                    help='Kenshi skill-tier form & timing scaler 0..100 (e.g. 10=novice slower+wobble, 50=veteran baseline, 90=master crisp+fast)')
     au.add_argument('--trim', metavar='START:END',
                     help='slice clip to START:END seconds before refinement')
     au.add_argument('--races',

@@ -438,7 +438,7 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
              lock_stance_legs=False, two_hands="source", handle=None, own_weapon=False, smooth=2, pace=None, lead_edge=None,
              likeness="report", hinges=True, apply_balance=False, balance_strength=0.65,
              hip_footwork=None, hip_footwork_strength=0.60,
-             director="off", director_window=None, blade_len=None,
+             director="off", director_window=None, blade_len=None, skill=None,
              trim=None, cloud_mode=False, mesh_bytes=None, skel_bytes=None):
     """Run the full automated MotionLab cleanup, smoothing, grading & export pipeline.
 
@@ -675,6 +675,10 @@ def run_auto(src_path, out_dir, name=None, race="human_male", mesh=None, skeleto
     if pace is not None:      # an attack for the game: its own clock (pace.retime takes the same words)
         from . import pace as pc
         report["pace"] = pc.retime(clip, m.skeleton, **pace)
+
+    if skill is not None:     # skill-tier form & timing scaler (10=novice, 50=veteran, 90=master)
+        from . import skill_tier
+        report["skill_tier"] = skill_tier.apply_skill_tier(clip, m.skeleton, skill=int(skill), fps=fps)
 
     if hinges:      # last of all: no later step may turn a thigh, shin, upper arm or forearm
         from . import hinge
