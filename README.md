@@ -1,6 +1,23 @@
 # PZA's Kenshi Motion Lab
 
-Author: PZA. Licence: GPLv3 (see `LICENSE`). **Status: beta (0.4.0).** Works end to end across Kenshi characters, custom creatures, combat moves, hair, garment refits, and direct playable mod packaging.
+Author: PZA. Licence: GPLv3 (see `LICENSE`). **Status: beta (0.4.0).** Works end to end across Kenshi characters, custom creatures, combat moves, Blender round-trips, hair, garment refits, multi-engine export, and direct playable mod packaging.
+
+## What's in v0.4.0 (Quick Start)
+
+- **One-Command Pipeline (`motionlab auto`)**: turn a `.mp4`/`.mov` video (commercial-clean GEM-X or GVHMR), a Blender-edited `.glb`, a `.bvh`/`.hkx`, or a `.move.json` beat sheet into a hinge-locked, footskate-cleaned, likeness-checked Kenshi `.skeleton` + `.glb` across all 6 playable races (`--races all`).
+- **Blender Hand-Edit -> Kenshi `.skeleton` Round-Trip**: edit any animation in Blender (with armor meshes visible to check clipping), export standard glTF `.glb`, and run:
+  ```bash
+  python -m motionlab auto edited_attack.glb -o out/attack --race human_male --weapon katana --grip 1h --director clearance
+  ```
+  Produces a game-ready Ogre `[Serializer_v1.80]` `.skeleton` with hinge locks, cloth-aware blade self-clearance, and Kenshi likeness grading.
+- **Strike Director & Blade Self-Clearance (`--director thrust|slash|clearance`)**: adds outboard chest-height chambering, aggressive thrust snap, natural stab wrist alignment, and 9-point blade-vs-body/cloth clearance so weapons never stab through raised knees or Dustcoat skirts.
+- **Skill-Tier Form & Timing (`--skill 10|50|90`)**: derives Novice (`10`: telegraphed wind-up + recovery wobble), Veteran (`50`: baseline), and Master (`90`: tight snap + damped upper-body jitter) variants from any single clip.
+- **Procedural Creature Auto-Rigging (`--plan auto`)**: auto-detects and rigs **7 body plans** — `insect`, `arachnid` (8-leg spider & pincer/stinger scorpion), `serpent`, `crab`, `bird`, `quadruped`, and `biped` — with walk/run/attack/flight/sting clips.
+- **Zero-CDN WebGL2 3D Studio (`motionlab serve`)**: live local browser viewer with multi-scene switcher, 1-DOF hinge heatmap, CoM/ZMP support polygon, weapon blade ribbons, and A/B ghost overlay.
+- **Multi-Engine & Playable Mod Packaging**: `motionlab engine-export` (Godot 4, Unity Humanoid, UE5 Mannequin `.glb`) and `motionlab package` (pure-Python FCS v16 `.mod` + `meitou.json` + `.zip`).
+- **Blender 4.2+ Extension (`pza_motion_lab-0.4.0.zip`)**: 1-click auto-rig, clip preview, landmark editing, and export inside Blender.
+
+---
 
 Rig and animate a model **from code** instead of hand-animating it. Give it a model (a Meshy / Blender `.glb`, or a
 Kenshi `.mesh` + `.skeleton`) and it:
@@ -23,8 +40,7 @@ Two ways in:
   (the bind pose in the file is unchanged; the report says so), and whether feet roll heel-to-toe is decided for the
   whole body, so a slightly lopsided model does not roll one foot and drag the other. Very unequal feet (one much
   longer than the other) still slide in the run.
-- **A model with no rig, or a rig it does not know** (a Meshy export), is **auto-rigged** from its shape. Today that
-  auto-rig knows insect-like bodies (legs, wings, antennae, abdomen); more body plans later.
+- **A model with no rig, or a rig it does not know** (a Meshy or Blender export), is **auto-rigged** from its shape. `--plan auto` classifies and rigs **7 body plans**: `insect`, `arachnid` (spider & scorpion), `serpent`, `crab`, `bird`, `quadruped`, and `biped`.
 
 **Gaits measured from Kenshi.** The walk and run numbers (cycle length, stride, foot lift, how low the pelvis rides,
 how far the knee straightens and bends, arm swing, elbow) are measured from Kenshi's own walk / run animations for every
