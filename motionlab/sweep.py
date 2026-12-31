@@ -1,5 +1,6 @@
 # PZA's Kenshi Motion Lab - 6-Angle Peak Turntable & Multi-Variant Parameter Sweep.
 # Author: PZA. Licence: GPLv3 or later.
+# Workflow inspired by k1ngofpentacles' Figure Bench for Meitou (https://github.com/k1ngofpentacles/meitou-figure-bench, GPLv3).
 """Visual QC tools inspired by Figure Bench's 6-angle drawing and variant picker:
 
 1. `render_turntable_6view(...)`:

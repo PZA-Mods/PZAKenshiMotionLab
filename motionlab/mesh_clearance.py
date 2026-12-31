@@ -1,5 +1,6 @@
 # PZA's Kenshi Motion Lab - Exact Winding-Number Mesh Depth & Upper-Arm Shoulder Twist Guard.
 # Author: PZA. Licence: GPLv3 or later.
+# Techniques inspired by k1ngofpentacles' Figure Bench for Meitou (https://github.com/k1ngofpentacles/meitou-figure-bench, GPLv3).
 """Two geometry-grounded quality gates for Kenshi combat & armor animations:
 
 1. Upper-Arm Axial Twist Guard (`check_and_clamp_shoulder_twist`):

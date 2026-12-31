@@ -105,3 +105,9 @@ python tests/test_figure_upgrades.py
 python tests/test_hinge.py
 python tests/test_likeness.py
 ```
+
+---
+
+## Credits & Acknowledgements
+
+- **[k1ngofpentacles](https://github.com/k1ngofpentacles/) — [Figure Bench for Meitou](https://github.com/k1ngofpentacles/meitou-figure-bench):** Inspired the upper-arm axial twist cave-in guard, Van Oosterom & Strackee winding-number signed mesh-depth check (`motionlab/mesh_clearance.py`), 6-angle peak-frame turntable, and multi-variant `sweep` comparison workflow (`motionlab/sweep.py`).
